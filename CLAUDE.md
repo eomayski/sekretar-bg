@@ -1,0 +1,115 @@
+# Context for Claude Code: Meeting-Minutes Application (Bulgarian)
+
+## What we are building
+
+Task: from an audio/video recording of a meeting of a collective body (council, board,
+commission — ~15 members), produce a **draft protocol (minutes)** in Bulgarian that a
+secretary then edits and approves. Human approval is mandatory — the protocol is a
+legally binding document, so the system drafts, the human decides.
+
+**Note:** this file is in English for developer convenience, but ALL user-facing
+artifacts (LLM prompts, JSON schema field names in output, DOCX templates, UI labels)
+must be in Bulgarian.
+
+## Pipeline (architecture is fixed)
+
+1. **Ingestion** — upload audio/video; ffmpeg → 16 kHz mono WAV.
+2. **ASR** — model **bgmasr** (`monydochev/bgmasr` on Hugging Face, MIT license):
+   - `pip install huggingface_hub && hf download monydochev/bgmasr --local-dir bgmasr`
+   - `pip install "./bgmasr[speakers,lm]"` + `pip install --no-deps pyctcdecode==0.5.0`
+   - Usage: `BgASR.from_pretrained("./bgmasr", lm=True)` and
+     `asr.transcribe(path, speakers=True)` → dict with `text`, `words` (word + start/end/conf),
+     `turns` ({speaker, start, end, text}); words corrected by KenLM carry an `orig` key.
+   - On first run it auto-downloads `google/embeddinggemma-2` (~1.5 GB).
+   - Known limitations to design around: max 4 speakers per 16-second window (overlap only —
+     diarization clusters over the whole recording, so 15 rotating members are fine);
+     speakers with <5 s total speech get merged into the nearest voice; numbers come out
+     **spelled as words** ("две хиляди и двайсета"); noisy/phone recordings degrade badly
+     (WER up to ~18%); rare names/terms may be misspelled without context.
+3. **Speaker identification** — voiceprint library:
+   - For each of the ~15 members: one-time enrollment recording of 10–20 s of speech.
+   - ECAPA voiceprint (`speechbrain/spkrec-ecapa-voxceleb` — already part of the bgmasr
+     pipeline) → match cluster prints against the library (distance matrix + confidence threshold).
+   - Uncertain cluster → flag for manual review, never auto-assign.
+4. **Normalization** — rules + domain glossary:
+   - Spelled-out numbers → digits ("две хиляди и двайсета" → 2020/2022).
+   - Member names, agenda items, corporate terminology → glossary injected both into the
+     ASR context and the LLM prompt (glossary maintained per-organization).
+5. **LLM structuring into the protocol**:
+   - Input: agenda (user-provided) + transcript (turns per speaker with real names)
+     + glossary + (optionally) previous protocols for context.
+   - Output: **strict JSON schema**, not free text, e.g.:
+     ```json
+     {
+       "орган": "...", "дата": "...", "присъстващи": ["..."], "отсъстващи": ["..."],
+       "точки": [
+         {"номер": 1, "заглавие": "...", "обсъждение": "...",
+          "предложение": "...", "гласуване": {"за": 0, "против": 0, "въздържали": 0},
+          "решение": "...", "отговорник": "...", "срок": "..."}
+       ]
+     }
+     ```
+   - Long meetings (>~1 h): map-reduce — summarize per agenda item, then merge.
+   - Model: **Gemma 4** (primary choice; 26B-A4B MoE or 31B dense) — alternative for A/B
+     testing: **Qwen4-35B-A3B** (brand-new, community reports of language drift into
+     Chinese/English — test before trusting for Bulgarian).
+   - Anti-hallucination rules in the prompt: only record what was said/adopted; if
+     something is unclear, mark it "не е ясно от записа" instead of inventing; every
+     decision must be traceable to an actual utterance in the transcript.
+6. **Human editing UI**:
+   - Audio player + synchronized transcript (timestamps from bgmasr `words[]`); click a
+     word → replay from that point.
+   - Protocol editor (form per agenda item, backed by the JSON schema).
+   - Workflow: transcript → LLM draft → edit → approve → export.
+7. **Eval harness** — script that runs N real meetings × M LLM models and produces a
+   score table on: completeness, faithfulness (hallucinations), Bulgarian language
+   quality, JSON-schema compliance. The Gemma-4-vs-Qwen4 choice is decided by this, not
+   by opinion.
+8. **Export** — DOCX/PDF from a fixed template (the official protocol format); archive
+   per meeting: recording / transcript / approved protocol.
+
+## Stack
+
+- **Backend:** Python 3.11+, FastAPI, Celery/RQ for workers (ASR and LLM are heavy — async only).
+- **DB:** PostgreSQL (meetings, transcripts, voiceprints, glossaries, protocols).
+- **Workers:** GPU node with CUDA; CPU fallback supported (bgmasr runs on CPU — slow but works).
+- **Frontend:** React + Vite; player with timeline.
+- **LLM inference:** Ollama or llama.cpp (GGUF) for local models; API backend (Claude/Gemini)
+  behind a flag for fast development.
+- **LLM output:** function calling / JSON-schema validation (pydantic) — retry on invalid response.
+
+## Hardware (CONSTRAINT — important!)
+
+- CPU: Intel Core Ultra 7 255H (laptop), 32 GB RAM.
+- GPU: **NVIDIA RTX 3060 Ti — only 8 GB VRAM.**
+- Design consequences:
+  - bgmasr: ~3.4 GB VRAM — fits, but close to the limit; use `batch_s=120` to cut memory.
+    Speaker diarization adds up to 2.5 GB — do not run ASR and diarization simultaneously on
+    the same card, or run diarization on CPU.
+  - **Do NOT** try to run Gemma 4 31B dense or Qwen4-35B locally on 8 GB VRAM.
+    Realistic options: (a) Ollama GGUF Q4 at 12B class (Gemma 4 12B) — fits in 8 GB VRAM or
+    spills into 32 GB RAM (slow, but fine for an offline mode); (b) API model for development.
+  - Develop the pipeline against an API/small model first; local large-model inference is a
+    final-phase optimization.
+- Disk: bgmasr ~3.2 GB + EmbeddingGemma ~1.5 GB + KenLM 2 GB + LLM ~8–20 GB → plan ≥50 GB free.
+
+## Build order
+
+1. venv + install bgmasr, run on a test recording, export JSON/SRT.
+2. `transcribe.py`: input file → JSON with turns and words.
+3. Prompt + pydantic schema for the protocol JSON; run via API (for now) on a mock transcript.
+4. Eval harness on 5–10 real meetings.
+5. Glossary + number normalization.
+6. Voiceprint library (enrollment CLI).
+7. FastAPI + DB.
+8. Frontend editor.
+9. DOCX/PDF export.
+
+## Code rules
+
+- Python, type hints, pydantic for schemas.
+- All external services (LLM API) behind an `LlmClient` abstraction so the model can be
+  swapped without rework.
+- Test with real data early — do not build UI before transcript and LLM-draft quality is
+  known.
+- Keep the MIT license attribution for bgmasr in the README.
