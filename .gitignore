@@ -221,3 +221,29 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+
+
+# Media (recordings — never commit)
+data/
+*.wav
+*.mp3
+*.m4a
+*.mp4
+*.mkv
+*.mov
+*.webm
+*.avi
+*.flac
+*.ogg
+*.aac
+
+# Local model weights / caches (bgmasr, EmbeddingGemma, KenLM, GGUF)
+bgmasr/
+lm/
+models/
+*.safetensors
+*.gguf
+
+# Generated transcripts (if not written into data/)
+*.srt
