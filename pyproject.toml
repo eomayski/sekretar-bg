@@ -1,0 +1,16 @@
+[project]
+name = "sekretar"
+version = "0.1.0"
+description = "Протокол от заседание — чернова на базата на запис (Bulgarian meeting-minutes draft)"
+requires-python = ">=3.11"
+dependencies = [
+    "pydantic>=2",
+    "httpx>=0.27",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

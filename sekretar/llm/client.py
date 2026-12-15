@@ -1,0 +1,220 @@
+"""Абстракция над LLM бекендите (LLM Client abstraction).
+
+Позволява смяна на модел/доставчик без преработка: OpenAI-съвместим
+(Ollama/llama.cpp) или Anthropic API. Всички лоши отговори минават през
+``complete_json`` с валидация по pydantic схема и повторни опити.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from abc import ABC, abstractmethod
+from typing import TypeVar
+
+import httpx
+from pydantic import BaseModel, ValidationError
+
+T = TypeVar("T", bound=BaseModel)
+
+_JSON_FENCE_RE = re.compile(r"```(?:json)?[ \t]*\n?(.*?)```", re.DOTALL)
+
+_JSON_SYSTEM_INSTRUCTION = (
+    "Отговаряй САМО с валиден JSON, който съответства на следната схема, "
+    "без никакъв друг текст, обяснения или формулировки:\n"
+)
+
+
+class LlmError(Exception):
+    """Грешка при обаждане до LLM бекенд или невалиден отговор."""
+
+
+class LlmClient(ABC):
+    """Абстрактен клиент за LLM — имплементирай ``chat``."""
+
+    @abstractmethod
+    def chat(self, system: str, user: str) -> str:
+        """Връща суровия текст на асистента."""
+
+    def complete_json(
+        self, system: str, user: str, schema: type[T], max_retries: int = 2
+    ) -> T:
+        """Изважда структуриран отговор, валиден по ``schema``.
+
+        При невалиден JSON (не се парсва или не минава валидацията) опитва
+        до ``max_retries`` пъти, като изпраща грешката на модела и го моли
+        за коригиран отговор. Ако всички опити са невалидни — хвърля ``LlmError``.
+        """
+        system_prompt = system + "\n\n" + _JSON_SYSTEM_INSTRUCTION
+        system_prompt += json.dumps(schema.model_json_schema(), ensure_ascii=False)
+
+        current_user = user
+        last_error: ValidationError | None = None
+        last_answer: str | None = None
+
+        attempts = max_retries + 1
+        for _ in range(attempts):
+            answer = self.chat(system_prompt, current_user)
+            last_answer = answer
+            cleaned = _strip_json_fence(answer)
+            try:
+                return schema.model_validate_json(cleaned)
+            except ValidationError as exc:
+                last_error = exc
+                current_user = (
+                    f"{user}\n\n---\n"
+                    f"Предишният ти отговор не е валиден по схемата:\n{answer}\n\n"
+                    f"Грешка при валидация:\n{exc}\n\n"
+                    "Дай коригиран отговор само като валиден JSON по схемата, без друг текст."
+                )
+
+        raise LlmError(
+            f"Моделът не даде валиден отговор след {attempts} опита. "
+            f"Последен отговор: {last_answer!r}\n"
+            f"Последна грешка при валидация: {last_error}"
+        )
+
+
+def _strip_json_fence(text: str) -> str:
+    """Премахва ```json ... ``` markdown обвивка, ако има такава.
+
+    Работи и когато моделът е добавил текст преди/след оградата.
+    """
+    match = _JSON_FENCE_RE.search(text)
+    if match:
+        return match.group(1).strip()
+    return text.strip()
+
+
+class OpenAICompatClient(LlmClient):
+    """Клиент за OpenAI-съвместими API (Ollama, llama.cpp server, vLLM…)."""
+
+    def __init__(
+        self,
+        base_url: str,
+        model: str,
+        api_key: str | None = None,
+        timeout: float = 600.0,
+        temperature: float | None = 0.0,
+        http_client: httpx.Client | None = None,
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.model = model
+        self.api_key = api_key
+        self.temperature = temperature
+        self._owns_http_client = http_client is None
+        self._http = http_client or httpx.Client(timeout=timeout)
+
+    def chat(self, system: str, user: str) -> str:
+        headers: dict[str, str] = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        body: dict[str, object] = {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+        }
+        if self.temperature is not None:
+            body["temperature"] = self.temperature
+        try:
+            response = self._http.post(f"{self.base_url}/chat/completions", json=body, headers=headers)
+            response.raise_for_status()
+            data = response.json()
+            choice = data["choices"][0]
+            if choice.get("finish_reason") == "length":
+                raise LlmError(
+                    "Отговорът е отрязан от лимита за токени (finish_reason=\"length\"). "
+                    "Повторение няма да помогне — увеличете максималните токени или намалете входа."
+                )
+            content = choice.get("message", {}).get("content")
+            if not isinstance(content, str):
+                raise LlmError(
+                    f"OpenAI-съвместимият API върна нетекстово съдържание: {content!r}. "
+                    "Това се случва при reasoning модели, когато лимитът за токени е изчерпан по време на мисленето."
+                )
+            return content
+        except (httpx.HTTPError, KeyError, ValueError) as exc:
+            raise LlmError(f"OpenAI-съвместимият API върна грешка: {exc}") from exc
+
+    def close(self) -> None:
+        if self._owns_http_client:
+            self._http.close()
+
+
+class AnthropicClient(LlmClient):
+    """Клиент за Anthropic Messages API."""
+
+    def __init__(
+        self,
+        model: str,
+        api_key: str,
+        base_url: str = "https://api.anthropic.com",
+        max_tokens: int = 16000,
+        timeout: float = 600.0,
+        http_client: httpx.Client | None = None,
+    ) -> None:
+        self.model = model
+        self.api_key = api_key
+        self.base_url = base_url.rstrip("/")
+        self.max_tokens = max_tokens
+        self._owns_http_client = http_client is None
+        self._http = http_client or httpx.Client(timeout=timeout)
+
+    def chat(self, system: str, user: str) -> str:
+        headers = {
+            "x-api-key": self.api_key,
+            "anthropic-version": "2023-06-01",
+            "Content-Type": "application/json",
+        }
+        body = {
+            "model": self.model,
+            "system": system,
+            "messages": [{"role": "user", "content": user}],
+            "max_tokens": self.max_tokens,
+        }
+        try:
+            response = self._http.post(f"{self.base_url}/v1/messages", json=body, headers=headers)
+            response.raise_for_status()
+            data = response.json()
+            if data.get("stop_reason") == "max_tokens":
+                raise LlmError(
+                    "Отговорът е отрязан от лимита за токени (stop_reason=\"max_tokens\"). "
+                    "Повторение няма да помогне — увеличете max_tokens или намалете входа."
+                )
+            return "".join(
+                block.get("text", "")
+                for block in data.get("content", [])
+                if block.get("type") == "text"
+            )
+        except (httpx.HTTPError, KeyError, ValueError) as exc:
+            raise LlmError(f"Anthropic API върна грешка: {exc}") from exc
+
+    def close(self) -> None:
+        if self._owns_http_client:
+            self._http.close()
+
+
+def client_from_env() -> LlmClient:
+    """Създава клиент според ``SEKRETAR_LLM_BACKEND`` (openai или anthropic)."""
+    backend = os.environ.get("SEKRETAR_LLM_BACKEND", "openai").lower()
+
+    if backend == "openai":
+        return OpenAICompatClient(
+            base_url=os.environ.get("SEKRETAR_LLM_BASE_URL", "http://127.0.0.1:8888/v1"),
+            model=os.environ.get("SEKRETAR_LLM_MODEL", "unsloth/Qwen4-35B-A3B-GGUF"),
+            api_key=os.environ.get("SEKRETAR_LLM_API_KEY"),
+        )
+
+    if backend == "anthropic":
+        api_key = os.environ.get("ANTHROPIC_API_KEY")
+        if not api_key:
+            raise LlmError("SEKRETAR_LLM_BACKEND=anthropic изисква ANTHROPIC_API_KEY да е зададен.")
+        return AnthropicClient(
+            model=os.environ.get("SEKRETAR_LLM_MODEL", "claude-sonnet-5-5"),
+            api_key=api_key,
+        )
+
+    raise LlmError(f"Неизвестен LLM бекенд: {backend!r} (очаквано 'openai' или 'anthropic').")
