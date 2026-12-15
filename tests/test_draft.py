@@ -1,0 +1,266 @@
+"""Тестове за чернова на протокол — без мрежа, чрез клиент-заглушка."""
+
+from pathlib import Path
+
+import pytest
+
+from sekretar import draft as draft_module
+from sekretar.draft import SYSTEM_PROMPT, build_user_prompt, draft_protocol, main
+from sekretar.llm import LlmClient
+from sekretar.schema import Протокол
+from sekretar.transcript import Transcript, Turn, load_transcript
+
+FIXTURES = Path(__file__).parent / "fixtures"
+AGENDA = [
+    "Корекция на общинския бюджет за две хиляди двадесет и шеста година",
+    "Изграждане на детска градина в квартал Младост",
+    "Разни",
+]
+
+
+def _stub_answer() -> str:
+    return Протокол(
+        орган="Общински съвет",
+        дата="2026-03-31",
+        присъстващи=["Иван Петров", "Димитър Кръстев"],
+        отсъстващи=["Георги Димитров", "Мария Станчева"],
+        точки=[
+            {
+                "номер": 1,
+                "заглавие": AGENDA[0],
+                "обсъждение": "Димитър Кръстев предложи корекция на бюджета.",
+                "предложение": "Бюджетът да бъде коригиран.",
+                "гласуване": {"за": 11, "против": 1, "въздържали": 1},
+                "решение": "Корекцията е приета.",
+                "отговорник": None,
+                "срок": None,
+            }
+        ],
+    ).model_dump_json()
+
+
+class _StubClient(LlmClient):
+    """Клиент с фиксиран отговор; записва извикванията."""
+
+    def __init__(self, answer: str) -> None:
+        self.answer = answer
+        self.calls: list[tuple[str, str]] = []
+
+    def chat(self, system: str, user: str) -> str:
+        self.calls.append((system, user))
+        return self.answer
+
+
+def _transcript() -> Transcript:
+    return Transcript(
+        turns=[
+            Turn(speaker="SPEAKER_00", start=0.0, end=5.0, text="Откривам заседанието."),
+            Turn(speaker="SPEAKER_01", start=6.0, end=11.0, text="Правя предложение."),
+        ]
+    )
+
+
+def test_build_user_prompt_ред_и_номерация_на_секциите() -> None:
+    result = build_user_prompt(
+        "ТРАНСКРИПТ ТУК",
+        ["Първа точка", "Втора точка"],
+        "Общински съвет",
+        "2026-03-31",
+    )
+
+    lines = result.splitlines()
+    assert lines[0] == "ОРГАН: Общински съвет"
+    assert "ДАТА: 2026-03-31" in lines
+    assert "ДНЕВЕН РЕД:" in lines
+
+    red_index = lines.index("ДНЕВЕН РЕД:")
+    assert lines[red_index + 1] == "1. Първа точка"
+    assert lines[red_index + 2] == "2. Втора точка"
+
+    # Секциите са разделени с празен ред и са в зададения ред.
+    assert result.index("ОРГАН:") < result.index("ДАТА:") < result.index("ДНЕВЕН РЕД:")
+    assert result.index("ДНЕВЕН РЕД:") < result.index("ТРАНСКРИПТ:")
+    assert "\n\nТРАНСКРИПТ:\nТРАНСКРИПТ ТУК" in result
+    assert "РЕЧНИК" not in result
+
+
+def test_build_user_prompt_речник_само_когато_е_зададен() -> None:
+    for glossary in (None, [], ["  ", ""]):
+        result = build_user_prompt("текст", ["Точка"], "Орган", "2026-01-01", glossary)
+        assert "РЕЧНИК" not in result
+
+    result = build_user_prompt(
+        "текст",
+        ["Точка"],
+        "Орган",
+        "2026-01-01",
+        ["Иван Петров", "Общински съвет"],
+    )
+    lines = result.splitlines()
+    assert "РЕЧНИК (имена и термини):" in lines
+    index = lines.index("РЕЧНИК (имена и термини):")
+    assert lines[index + 1] == "- Иван Петров"
+    assert lines[index + 2] == "- Общински съвет"
+    # Речникът е преди транскрипта и след дневния ред.
+    assert lines.index("ДНЕВЕН РЕД:") < index < lines.index("ТРАНСКРИПТ:")
+
+
+def test_draft_protocol_използва_system_prompt_и_реални_имена() -> None:
+    client = _StubClient(_stub_answer())
+    result = draft_protocol(
+        client,
+        _transcript(),
+        AGENDA,
+        "Общински съвет",
+        "2026-03-31",
+        speaker_names={"SPEAKER_00": "Иван Петров", "SPEAKER_01": "Димитър Кръстев"},
+    )
+
+    assert isinstance(result, Протокол)
+    assert result.орган == "Общински съвет"
+    assert result.точки[0].номер == 1
+
+    system_prompt, user_prompt = client.calls[0]
+    assert system_prompt.startswith(SYSTEM_PROMPT)
+
+    assert "Иван Петров" in user_prompt
+    assert "Димитър Кръстев" in user_prompt
+    assert "SPEAKER_" not in user_prompt
+    assert "Правя предложение." in user_prompt
+    assert AGENDA[0] in user_prompt
+
+
+def test_draft_protocol_хвърля_при_празен_дневен_ред() -> None:
+    client = _StubClient(_stub_answer())
+    with pytest.raises(ValueError):
+        draft_protocol(client, _transcript(), [], "Общински съвет", "2026-03-31")
+    assert client.calls == []
+
+
+def test_draft_protocol_хвърля_при_празен_транскрипт() -> None:
+    client = _StubClient(_stub_answer())
+    with pytest.raises(ValueError):
+        draft_protocol(client, Transcript(), AGENDA, "Общински съвет", "2026-03-31")
+    assert client.calls == []
+
+
+def test_cli_създава_файл_с_кирилица_без_escape(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _StubClient(_stub_answer())
+    monkeypatch.setattr(draft_module, "client_from_env", lambda: client)
+
+    out = tmp_path / "протокол.json"
+    glossary_file = tmp_path / "glossary.txt"
+    glossary_file.write_text("Корекция на общинския бюджет\n", encoding="utf-8")
+
+    exit_code = main(
+        [
+            str(FIXTURES / "mock_meeting.json"),
+            "--agenda",
+            str(FIXTURES / "mock_meeting_agenda.txt"),
+            "--орган",
+            "Общински съвет",
+            "--дата",
+            "2026-03-31",
+            "--speakers",
+            str(FIXTURES / "mock_meeting_speakers.json"),
+            "--glossary",
+            str(glossary_file),
+            "-o",
+            str(out),
+        ]
+    )
+
+    assert exit_code == 0
+
+    written = out.read_text(encoding="utf-8")
+    assert "\\u" not in written
+    assert "Общински съвет" in written
+    assert "\\u041e" not in written
+
+    parsed = Протокол.model_validate_json(written)
+    assert parsed.дата == "2026-03-31"
+
+    user_prompt = client.calls[0][1]
+    assert "Иван Петров" in user_prompt
+    assert "Росица Георгиева" in user_prompt
+    assert "- Корекция на общинския бюджет" in user_prompt
+
+
+def test_cli_печата_на_стандартния_изход(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(draft_module, "client_from_env", lambda: _StubClient(_stub_answer()))
+
+    exit_code = main(
+        [
+            str(FIXTURES / "mock_meeting.json"),
+            "--agenda",
+            str(FIXTURES / "mock_meeting_agenda.txt"),
+            "--орган",
+            "Общински съвет",
+            "--дата",
+            "2026-03-31",
+        ]
+    )
+
+    assert exit_code == 0
+    printed = capsys.readouterr().out
+    assert "Общински съвет" in printed
+    assert "\\u" not in printed
+    assert Протокол.model_validate_json(printed).дата == "2026-03-31"
+
+
+def test_cli_пригрешка_от_llm_връща_едино(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    class _FailingClient(LlmClient):
+        def chat(self, system: str, user: str) -> str:
+            from sekretar.llm import LlmError
+
+            raise LlmError("Връзката с модела е неуспешна.")
+
+    monkeypatch.setattr(draft_module, "client_from_env", lambda: _FailingClient())
+
+    exit_code = main(
+        [
+            str(FIXTURES / "mock_meeting.json"),
+            "--agenda",
+            str(FIXTURES / "mock_meeting_agenda.txt"),
+            "--орган",
+            "Общински съвет",
+            "--дата",
+            "2026-03-31",
+            "-o",
+            str(tmp_path / "няма.json"),
+        ]
+    )
+
+    assert exit_code == 1
+    assert not (tmp_path / "няма.json").exists()
+
+
+def test_cli_празна_агенда_връща_едино(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(draft_module, "client_from_env", lambda: _StubClient(_stub_answer()))
+
+    empty_agenda = tmp_path / "празна.txt"
+    empty_agenda.write_text("\n\n", encoding="utf-8")
+
+    exit_code = main(
+        [
+            str(FIXTURES / "mock_meeting.json"),
+            "--agenda",
+            str(empty_agenda),
+            "--орган",
+            "Общински съвет",
+            "--дата",
+            "2026-03-31",
+        ]
+    )
+
+    assert exit_code == 1
+    assert "Дневният ред" in capsys.readouterr().err
+
+
+def test_фикстурата_съдържа_неразбираемо_изказване() -> None:
+    transcript = load_transcript(FIXTURES / "mock_meeting.json")
+    assert any("(неразбираемо)" in turn.text for turn in transcript.turns)
