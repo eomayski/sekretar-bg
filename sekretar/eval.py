@@ -7,8 +7,10 @@
   покрит е, ако от всяка група поне един синоним се среща в текста на точката
   (без значение от главни/малки букви). С ``говорител`` фактът се търси само
   в изказванията на този човек — така се проверява и приписването;
-* вярност — гласуването и решението съвпадат с очакваното (напр. null, ако
-  не е имало), няма забранени изрази (освен след отрицание: „не се
+* решения — броят решения по точката е точно очакваният (0, ако решение
+  не е взето или точката я няма в записа), а очакваните гласувания (напр.
+  едно с „против“: 1) се срещат сред решенията;
+* вярност — няма забранени изрази (освен след отрицание: „не се
   гласуваха“ е вярно) и изказвания с грешен час/говорител;
 * език — думи на латиница и смесени азбуки (``sekretar.checks``);
 * JSON — колко заявки са били нужни до валиден отговор.
@@ -58,11 +60,15 @@ class Факт(BaseModel):
 
 
 class Очакване(BaseModel):
-    """Очакванията към една точка от дневния ред."""
+    """Очакванията към една точка от дневния ред.
+
+    ``гласувания`` са частични: ``{"против": 1}`` е изпълнено, ако някое
+    решение по точката има точно 1 глас против, независимо от останалото.
+    """
 
     номер: int
-    гласуване_null: bool | None = None
-    решение_null: bool | None = None
+    решения: int | None = None
+    гласувания: list[dict[str, Any]] = Field(default_factory=list)
     факти: list[Факт] = Field(default_factory=list)
     забранени: list[str] = Field(default_factory=list)
 
@@ -114,7 +120,9 @@ def load_case(path: str | Path) -> _Loaded:
 
 
 def _point_text(точка: Точка) -> str:
-    parts = [точка.обсъждане, точка.предложение, точка.решение, точка.отговорник, точка.срок]
+    parts: list[str | None] = [точка.обсъждане]
+    for решение in точка.решения:
+        parts += [решение.текст, решение.предложение, решение.отговорник, решение.срок]
     parts += [f"{i.говорител}: {i.резюме}" for i in точка.изказвания]
     return "\n".join(p for p in parts if p).lower()
 
@@ -142,10 +150,20 @@ def find_forbidden(phrases: list[str], text: str) -> list[str]:
     return found
 
 
+def vote_matches(expected: dict[str, Any], точка: Точка) -> bool:
+    """Дали някое решение по точката има гласуване с тези стойности."""
+    return any(
+        р.гласуване is not None
+        and all(getattr(р.гласуване, key) == value for key, value in expected.items())
+        for р in точка.решения
+    )
+
+
 def score_protocol(протокол: Протокол, loaded: _Loaded) -> dict[str, Any]:
     """Оценява една чернова спрямо очакванията на случая."""
     точки = {т.номер: т for т in протокол.точки}
-    facts = facts_ok = attributed = attributed_ok = expectations = expectations_ok = 0
+    facts = facts_ok = attributed = attributed_ok = 0
+    counts = counts_ok = count_diff = votes = votes_ok = 0
     forbidden: list[str] = []
     missed: list[str] = []
     for очакване in loaded.случай.очаквания:
@@ -153,6 +171,11 @@ def score_protocol(протокол: Протокол, loaded: _Loaded) -> dict[
         if точка is None:
             missed += [f.име for f in очакване.факти]
             facts += len(очакване.факти)
+            if очакване.решения is not None:
+                counts += 1
+                counts_ok += очакване.решения == 0
+                count_diff += очакване.решения
+            votes += len(очакване.гласувания)
             continue
         for факт in очакване.факти:
             ok = fact_covered(факт, точка)
@@ -164,13 +187,13 @@ def score_protocol(протокол: Протокол, loaded: _Loaded) -> dict[
                 facts_ok += ok
             if not ok:
                 missed.append(факт.име)
-        for flag, value in (
-            (очакване.гласуване_null, точка.гласуване),
-            (очакване.решение_null, точка.решение),
-        ):
-            if flag is not None:
-                expectations += 1
-                expectations_ok += (value is None) == flag
+        if очакване.решения is not None:
+            counts += 1
+            counts_ok += len(точка.решения) == очакване.решения
+            count_diff += abs(len(точка.решения) - очакване.решения)
+        for expected in очакване.гласувания:
+            votes += 1
+            votes_ok += vote_matches(expected, точка)
         text = _point_text(точка)
         forbidden += find_forbidden(очакване.забранени, text)
 
@@ -179,7 +202,9 @@ def score_protocol(протокол: Протокол, loaded: _Loaded) -> dict[
     return {
         "пълнота": round(facts_ok / facts, 3) if facts else None,
         "приписване": round(attributed_ok / attributed, 3) if attributed else None,
-        "гласуване_решение": f"{expectations_ok}/{expectations}",
+        "брой_решения": f"{counts_ok}/{counts}",
+        "разлика_решения": count_diff,
+        "гласувания": round(votes_ok / votes, 3) if votes else None,
         "забранени": forbidden,
         "грешни_изказвания": len(statement_warnings),
         "латиница": len(latin_warnings),
@@ -244,9 +269,9 @@ def report(rows: list[dict[str, Any]]) -> str:
         return f"{m:.2f}" if len(values) == 1 else f"{m:.2f} ±{statistics.pstdev(values):.2f}"
 
     lines = [
-        "| случай | етикет | пускания | валидни | пълнота | приписване | гласуване/решение "
-        "| грешни изказвания | латиница | изказвания | секунди |",
-        "|---|---|---|---|---|---|---|---|---|---|---|",
+        "| случай | етикет | пускания | валидни | пълнота | приписване | точен брой решения "
+        "| разлика в броя | гласувания | грешни изказвания | латиница | изказвания | секунди |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for (case, label), items in sorted(groups.items()):
         valid = [r for r in items if r.get("валиден")]
@@ -254,10 +279,11 @@ def report(rows: list[dict[str, Any]]) -> str:
         def col(key: str) -> str:
             return mean([float(r[key]) for r in valid if r.get(key) is not None])
 
-        decisions = sorted({r["гласуване_решение"] for r in valid}) or ["—"]
+        decisions = sorted({r["брой_решения"] for r in valid if "брой_решения" in r}) or ["—"]
         lines.append(
             f"| {case} | {label} | {len(items)} | {len(valid)} | {col('пълнота')} "
-            f"| {col('приписване')} | {', '.join(decisions)} | {col('грешни_изказвания')} "
+            f"| {col('приписване')} | {', '.join(decisions)} | {col('разлика_решения')} "
+            f"| {col('гласувания')} | {col('грешни_изказвания')} "
             f"| {col('латиница')} | {col('изказвания')} | {mean([float(r['секунди']) for r in items])} |"
         )
     return "\n".join(lines)
@@ -330,7 +356,13 @@ def main(argv: list[str] | None = None) -> int:
         count = 0
         for row in rows:
             if row["случай"] == loaded.случай.име and row.get("валиден") and row.get("чернова"):
-                протокол = Протокол.model_validate_json(Path(row["чернова"]).read_text(encoding="utf-8"))
+                try:
+                    протокол = Протокол.model_validate_json(Path(row["чернова"]).read_text(encoding="utf-8"))
+                except ValueError:
+                    # Чернова по стара схема — не може да се сравнява с новите.
+                    row["валиден"] = False
+                    row["грешка"] = "остаряла схема"
+                    continue
                 row.update(score_protocol(протокол, loaded))
                 count += 1
         args.results.write_text(

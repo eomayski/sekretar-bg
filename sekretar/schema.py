@@ -12,13 +12,19 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class Гласуване(BaseModel):
-    """Резултат от гласуване по точка от дневния ред."""
+    """Резултат от гласуване по едно решение.
+
+    Бройките са незадължителни: в записа често се казва само „приема се
+    единодушно“, без да се броят гласовете. Тогава ``единодушно`` е true, а
+    ``за`` остава null — секретарят го попълва по кворума.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
-    за: int = Field(ge=0)
-    против: int = Field(ge=0)
-    въздържали: int = Field(ge=0)
+    за: int | None = Field(default=None, ge=0)
+    против: int | None = Field(default=None, ge=0)
+    въздържали: int | None = Field(default=None, ge=0)
+    единодушно: bool = False
 
 
 class Изказване(BaseModel):
@@ -35,10 +41,24 @@ class Изказване(BaseModel):
     резюме: str
 
 
+class Решение(BaseModel):
+    """Едно прието решение по точка — с предложението и гласуването за него."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    текст: str
+    предложение: str | None = None
+    гласуване: Гласуване | None = None
+    отговорник: str | None = None
+    срок: str | None = None
+
+
 class Точка(BaseModel):
-    """Една точка от дневния реда с обсъждане, предложение и решение.
+    """Една точка от дневния реда с обсъждане и приетите решения.
 
     ``обсъждане`` е кратко обобщение; подробностите са в ``изказвания``.
+    По една точка може да има няколко решения (напр. по всяко заявление);
+    ако не е прието нито едно, ``решения`` е празен списък.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -47,11 +67,7 @@ class Точка(BaseModel):
     заглавие: str
     обсъждане: str
     изказвания: list[Изказване] = Field(default_factory=list)
-    предложение: str | None = None
-    гласуване: Гласуване | None = None
-    решение: str | None = None
-    отговорник: str | None = None
-    срок: str | None = None
+    решения: list[Решение] = Field(default_factory=list)
 
 
 class Протокол(BaseModel):

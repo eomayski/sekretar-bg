@@ -70,8 +70,11 @@ def check_latin(протокол: Протокол, glossary: list[str] | None =
 
     for точка in протокол.точки:
         prefix = f"Точка {точка.номер}"
-        for field in ("заглавие", "обсъждане", "предложение", "решение", "отговорник", "срок"):
-            scan(f"{prefix}, {field}", getattr(точка, field))
+        scan(f"{prefix}, заглавие", точка.заглавие)
+        scan(f"{prefix}, обсъждане", точка.обсъждане)
+        for k, решение in enumerate(точка.решения, start=1):
+            for field in ("текст", "предложение", "отговорник", "срок"):
+                scan(f"{prefix}, решение {k}, {field}", getattr(решение, field))
         for изказване in точка.изказвания:
             scan(f"{prefix}, изказване [{изказване.час}]", изказване.резюме)
     return warnings

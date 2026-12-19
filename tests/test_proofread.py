@@ -6,7 +6,7 @@ import pytest
 
 from sekretar.llm import LlmClient
 from sekretar.proofread import changed_fields, format_review, proofread, same_word, word_changes
-from sekretar.schema import Протокол
+from sekretar.schema import Гласуване, Протокол, Решение
 
 ПРОТОКОЛ = Протокол.model_validate(
     {
@@ -135,3 +135,12 @@ def test_proofread_липсващ_текст_остава() -> None:
     result, review = proofread(_Missing(), ПРОТОКОЛ)
     assert result == ПРОТОКОЛ
     assert [r.вид for r in review] == ["липсва", "липсва", "липсва"]
+
+
+def test_proofread_коригира_текста_на_решенията() -> None:
+    протокол = ПРОТОКОЛ.model_copy(deep=True)
+    протокол.точки[0].решения = [Решение(текст="Заверява 328 отчетa.", гласуване=Гласуване(единодушно=True))]
+    result, review = proofread(_Stub({"т1.решение1": "Заверява 328 отчета."}), протокол)
+    assert result.точки[0].решения[0].текст == "Заверява 328 отчета."
+    assert result.точки[0].решения[0].гласуване == Гласуване(единодушно=True)
+    assert [r.id for r in review] == ["т1.решение1"]

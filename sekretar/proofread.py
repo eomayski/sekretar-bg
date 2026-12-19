@@ -93,10 +93,12 @@ def _texts(протокол: Протокол) -> dict[str, str]:
     """Текстовите полета на протокола под стабилни идентификатори."""
     result: dict[str, str] = {}
     for точка in протокол.точки:
-        for field in ("обсъждане", "предложение", "решение"):
-            value = getattr(точка, field)
-            if value:
-                result[f"т{точка.номер}.{field}"] = value
+        if точка.обсъждане:
+            result[f"т{точка.номер}.обсъждане"] = точка.обсъждане
+        for k, решение in enumerate(точка.решения, start=1):
+            result[f"т{точка.номер}.решение{k}"] = решение.текст
+            if решение.предложение:
+                result[f"т{точка.номер}.предложение{k}"] = решение.предложение
         for i, изказване in enumerate(точка.изказвания, start=1):
             result[f"т{точка.номер}.изказване{i}"] = изказване.резюме
     return result
@@ -197,10 +199,13 @@ def proofread(
 
     result = протокол.model_copy(deep=True)
     for точка in result.точки:
-        for field in ("обсъждане", "предложение", "решение"):
-            key = f"т{точка.номер}.{field}"
-            if key in accepted:
-                setattr(точка, field, accepted[key])
+        key = f"т{точка.номер}.обсъждане"
+        if key in accepted:
+            точка.обсъждане = accepted[key]
+        for k, решение in enumerate(точка.решения, start=1):
+            решение.текст = accepted.get(f"т{точка.номер}.решение{k}", решение.текст)
+            if решение.предложение:
+                решение.предложение = accepted.get(f"т{точка.номер}.предложение{k}", решение.предложение)
         for i, изказване in enumerate(точка.изказвания, start=1):
             key = f"т{точка.номер}.изказване{i}"
             if key in accepted:
