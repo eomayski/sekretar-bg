@@ -80,6 +80,39 @@ def check_latin(протокол: Протокол, glossary: list[str] | None =
     return warnings
 
 
+def check_votes(протокол: Протокол) -> list[str]:
+    """Гласувания, които не се връзват с присъстващите или сами със себе си.
+
+    Гласът „против“ често се чува накъсано („…Тонев, Про. Колегата
+    Стефанова…“) и моделът записва само „за“. Ако гласовете са по-малко от
+    присъстващите, гласуването трябва да се провери в записа. Присъствието
+    се мени по време на заседание, затова това е само сигнал за проверка.
+    """
+    present = len(протокол.присъстващи)
+    warnings: list[str] = []
+    for точка in протокол.точки:
+        for k, решение in enumerate(точка.решения, start=1):
+            г = решение.гласуване
+            if г is None:
+                continue
+            where = f"Точка {точка.номер}, решение {k}"
+            if г.единодушно and (г.против or г.въздържали):
+                warnings.append(f"{where}: отбелязано е „единодушно“, но има гласове против или въздържали се.")
+                continue
+            if г.единодушно or г.за is None:
+                continue
+            total = г.за + (г.против or 0) + (г.въздържали or 0)
+            counts = f"за {г.за}, против {г.против or 0}, въздържали се {г.въздържали or 0}"
+            if present and total < present:
+                warnings.append(
+                    f"{where}: гласували са {total} ({counts}), а присъстват {present} — "
+                    "проверете в записа дали някой не е гласувал против или се е въздържал."
+                )
+            elif present and total > present:
+                warnings.append(f"{where}: гласовете ({counts}) са повече от присъстващите ({present}).")
+    return warnings
+
+
 def _seconds(час: str) -> float | None:
     """„MM:SS“ или „H:MM:SS“ -> секунди; ``None`` при друг формат."""
     try:
@@ -163,5 +196,6 @@ def check_protocol(
     return (
         check_statements(протокол, transcript, speaker_names)
         + check_latin(протокол, glossary)
+        + check_votes(протокол)
         + check_audio(протокол, transcript, glossary=glossary)
     )
