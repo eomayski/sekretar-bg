@@ -55,9 +55,19 @@ must be in Bulgarian.
    - Attendance (`присъстващи`/`отсъстващи`) is an input from the quorum check, not
      extracted by the LLM: recordings often start after the roll call.
    - Long meetings (>~1 h): map-reduce — summarize per agenda item, then merge.
-   - Model: **Gemma 4** (primary choice; 26B-A4B MoE or 31B dense) — alternative for A/B
-     testing: **Qwen4-35B-A3B** (brand-new, community reports of language drift into
-     Chinese/English — test before trusting for Bulgarian).
+   - Models — **decided by the eval harness (2026-12-19), not by opinion**:
+     **Qwen4-35B-A3B drafts, Gemma 4 26B-A4B proofreads** (`sekretar/proofread.py`).
+     On the one case with a reference protocol (САС 19.07.2023, point 2, 3 runs each):
+     Qwen completeness 0.91 / attribution 0.90 but mixed Cyrillic/Latin words and
+     present-tense verbs; Gemma alone 0.46 / 0.31 and once filled `решение` when there
+     was none; Qwen + Gemma proofreading kept 0.91 / 0.90 and removed the Latin words.
+     Re-check this choice when more meetings with reference protocols are available.
+   - Proofreading is language-only and guarded: only text fields are sent (no times,
+     speakers, votes); a fix is rejected when it changes numbers, drops glossary names or
+     replaces a word with a different word (not just another form of it). Rejected fixes,
+     the proofreader's own doubts and every accepted change go to a review list.
+   - "Re-listen" list (`checks.check_audio`): statements whose source audio had
+     low-confidence words or names swapped by KenLM, with the exact time of each word.
    - Anti-hallucination rules in the prompt: only record what was said/adopted; if
      something is unclear, mark it "не е ясно от записа" instead of inventing; every
      decision must be traceable to an actual utterance in the transcript.

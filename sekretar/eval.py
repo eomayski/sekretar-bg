@@ -360,14 +360,17 @@ def main(argv: list[str] | None = None) -> int:
             row = {"случай": loaded.случай.име, "етикет": args.label, "модел": args.model,
                    "от": source["чернова"], "мислене": not args.no_thinking}
             try:
-                after, warnings = proofread(client, before, loaded.glossary)
+                after, review = proofread(client, before, loaded.glossary)
             except LlmError as exc:
                 row.update({"секунди": round(time.time() - began), "валиден": False, "грешка": str(exc)[:300]})
             else:
                 draft_path = out_dir / f"{args.label}-{time.strftime('%Y%m%d-%H%M%S')}.json"
                 draft_path.write_text(after.model_dump_json(indent=2) + "\n", encoding="utf-8")
+                kinds = [r.вид for r in review]
                 row.update({"секунди": round(time.time() - began), "валиден": True, "чернова": str(draft_path),
-                            "поправени_полета": changed_fields(before, after), "отхвърлени": warnings})
+                            "поправени_полета": changed_fields(before, after),
+                            "отхвърлени": kinds.count("отхвърлена"), "съмнения": kinds.count("съмнение"),
+                            "за_преглед": [r.model_dump(exclude_none=True) for r in review if r.вид != "поправка"]})
                 row.update(score_protocol(after, loaded))
             _append(args.results, row)
             print(f"[{i}/{len(sources)}] {args.label}: {json.dumps(row, ensure_ascii=False)}", flush=True)
