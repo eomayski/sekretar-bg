@@ -273,3 +273,36 @@ def test_draft_protocol_подава_числата_с_цифри() -> None:
     draft_protocol(client, transcript, AGENDA, "Общински съвет", "2026-03-31")
     user_prompt = client.calls[0][1]
     assert "Гласуваха 12, против двама." in user_prompt
+
+
+def test_draft_protocol_присъствието_е_от_входа() -> None:
+    client = _StubClient(_stub_answer())
+    result = draft_protocol(
+        client,
+        _transcript(),
+        AGENDA,
+        "Общински съвет",
+        "2026-03-31",
+        присъстващи=["Иван Петров", "Мария Иванова"],
+        отсъстващи=["Георги Димитров"],
+    )
+    # Каквото и да е върнал моделът, присъствието е това от входа.
+    assert result.присъстващи == ["Иван Петров", "Мария Иванова"]
+    assert result.отсъстващи == ["Георги Димитров"]
+    user_prompt = client.calls[0][1]
+    assert "ПРИСЪСТВИЕ:\nПрисъстващи: Иван Петров, Мария Иванова\nОтсъстващи: Георги Димитров" in user_prompt
+
+
+def test_draft_protocol_без_присъствие_ползва_говорителите() -> None:
+    client = _StubClient(_stub_answer())
+    result = draft_protocol(
+        client,
+        _transcript(),
+        AGENDA,
+        "Общински съвет",
+        "2026-03-31",
+        speaker_names={"SPEAKER_01": "Димитър Кръстев"},
+    )
+    # SPEAKER_00 няма име, затова не е в списъка.
+    assert result.присъстващи == ["Димитър Кръстев"]
+    assert result.отсъстващи == []

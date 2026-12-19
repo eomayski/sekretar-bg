@@ -79,3 +79,15 @@ def test_json_десериализация_кръгова() -> None:
     original = Протокол.model_validate(_валиден_протокол())
     restored = Протокол.model_validate_json(original.model_dump_json())
     assert restored == original
+
+def test_изказвания_по_подразбиране_са_празни_и_се_валидират() -> None:
+    data = _валиден_протокол()
+    data["точки"][0]["изказвания"] = [
+        {"час": "01:05", "говорител": "Иван Петров", "резюме": "Предложи бюджета."}
+    ]
+    протокол = Протокол.model_validate(data)
+    assert протокол.точки[0].изказвания[0].говорител == "Иван Петров"
+    assert протокол.точки[1].изказвания == []
+    data["точки"][0]["изказвания"][0]["тон"] = "остър"
+    with pytest.raises(ValidationError):
+        Протокол.model_validate(data)

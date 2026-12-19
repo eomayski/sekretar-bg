@@ -44,11 +44,16 @@ must be in Bulgarian.
        "орган": "...", "дата": "...", "присъстващи": ["..."], "отсъстващи": ["..."],
        "точки": [
          {"номер": 1, "заглавие": "...", "обсъждане": "...",
+          "изказвания": [{"час": "12:05", "говорител": "...", "резюме": "..."}],
           "предложение": "...", "гласуване": {"за": 0, "против": 0, "въздържали": 0},
           "решение": "...", "отговорник": "...", "срок": "..."}
        ]
      }
      ```
+   - `изказвания` make every statement traceable to a transcript line (time + speaker);
+     `sekretar/checks.py` flags mismatches and Latin-script words for the secretary.
+   - Attendance (`присъстващи`/`отсъстващи`) is an input from the quorum check, not
+     extracted by the LLM: recordings often start after the roll call.
    - Long meetings (>~1 h): map-reduce — summarize per agenda item, then merge.
    - Model: **Gemma 4** (primary choice; 26B-A4B MoE or 31B dense) — alternative for A/B
      testing: **Qwen4-35B-A3B** (brand-new, community reports of language drift into
