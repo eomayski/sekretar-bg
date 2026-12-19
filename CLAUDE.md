@@ -31,6 +31,15 @@ must be in Bulgarian.
    - ECAPA voiceprint (`speechbrain/spkrec-ecapa-voxceleb` — already part of the bgmasr
      pipeline) → match cluster prints against the library (distance matrix + confidence threshold).
    - Uncertain cluster → flag for manual review, never auto-assign.
+   - Implemented in `sekretar/voiceprints.py`. Identification is **per statement, not per
+     cluster**: in the test meeting diarization merged two people who were both on Zoom
+     into one cluster (same channel → similar voices). A name is accepted only with
+     cosine ≥ 0.45 and margin ≥ 0.10 over the second candidate (on the test meeting:
+     65/69 statements accepted, 3 of them wrong); statements under 1.5 s are not
+     identified. Uncertain statements keep the cluster label (`SPEAKER_08`) and show as
+     an unknown voice in the draft. The library is `data/voiceprints/<org>.json`
+     (personal data, not in git). First prints were cut from the test meeting itself —
+     replace them with separate enrollment recordings, and enroll members over Zoom too.
 4. **Normalization** — rules + domain glossary:
    - Spelled-out numbers → digits ("две хиляди и двайсета" → 2020/2022).
    - Member names, agenda items, corporate terminology → glossary injected both into the
