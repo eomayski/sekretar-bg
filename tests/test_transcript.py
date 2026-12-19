@@ -6,9 +6,11 @@ from sekretar.transcript import (
     Transcript,
     Turn,
     Word,
+    format_srt_timestamp,
     format_timestamp,
     format_transcript,
     load_transcript,
+    to_srt,
 )
 
 FIXTURE = Path(__file__).parent / "fixtures" / "mock_meeting.json"
@@ -105,3 +107,65 @@ def test_word_със_пълни_полета_и_orig() -> None:
     word = Word.model_validate({"word": "хиляди", "start": 1.0, "end": 1.4, "conf": 0.91, "orig": "хилядь"})
     assert word.conf == 0.91
     assert word.orig == "хилядь"
+
+
+def test_format_srt_timestamp() -> None:
+    assert format_srt_timestamp(0) == "00:00:00,000"
+    assert format_srt_timestamp(65.4) == "00:01:05,400"
+    assert format_srt_timestamp(3725.0015) == "01:02:05,002"
+    assert format_srt_timestamp(-1) == "00:00:00,000"
+
+
+def test_to_srt_с_имена_пълен_низ() -> None:
+    transcript = Transcript(
+        turns=[
+            Turn(speaker="SPEAKER_00", start=0.0, end=3.0, text="Откривам заседанието."),
+            Turn(speaker="SPEAKER_04", start=65.4, end=70.0, text="Благодаря."),
+        ]
+    )
+    result = to_srt(
+        transcript, {"SPEAKER_00": "Иван Петров", "SPEAKER_04": "Росица Георгиева"}
+    )
+    expected = (
+        "1\n"
+        "00:00:00,000 --> 00:00:03,000\n"
+        "Иван Петров: Откривам заседанието.\n"
+        "\n"
+        "2\n"
+        "00:01:05,400 --> 00:01:10,000\n"
+        "Росица Георгиева: Благодаря.\n"
+    )
+    assert result == expected
+
+
+def test_to_srt_празни_изказвания_не_заемат_номер() -> None:
+    transcript = Transcript(
+        turns=[
+            Turn(speaker="SPEAKER_00", start=0.0, end=1.0, text=""),
+            Turn(speaker="SPEAKER_01", start=1.0, end=2.0, text="Първо изказване."),
+            Turn(speaker="SPEAKER_02", start=3.0, end=4.0, text="   \n  "),
+            Turn(speaker="SPEAKER_03", start=5.0, end=6.0, text="Второ изказване."),
+        ]
+    )
+    result = to_srt(transcript)
+    expected = (
+        "1\n"
+        "00:00:01,000 --> 00:00:02,000\n"
+        "SPEAKER_01: Първо изказване.\n"
+        "\n"
+        "2\n"
+        "00:00:05,000 --> 00:00:06,000\n"
+        "SPEAKER_03: Второ изказване.\n"
+    )
+    assert result == expected
+
+
+def test_to_srt_празен_транскрипт() -> None:
+    assert to_srt(Transcript(turns=[])) == ""
+    only_empty = Transcript(
+        turns=[
+            Turn(speaker="SPEAKER_00", start=0.0, end=1.0, text=""),
+            Turn(speaker="SPEAKER_01", start=1.0, end=2.0, text="  \n "),
+        ]
+    )
+    assert to_srt(only_empty) == ""

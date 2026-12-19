@@ -83,3 +83,35 @@ def format_transcript(
         name = names.get(turn.speaker, turn.speaker)
         lines.append(f"[{format_timestamp(turn.start)}] {name}: {text}")
     return "\n".join(lines)
+
+
+def format_srt_timestamp(seconds: float) -> str:
+    """Форматира секунди като SRT време ``HH:MM:SS,mmm``."""
+    if seconds < 0:
+        seconds = 0
+    total_ms = round(seconds * 1000)
+    hours, remainder = divmod(total_ms, 3600000)
+    minutes, remainder = divmod(remainder, 60000)
+    secs, millis = divmod(remainder, 1000)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d},{millis:03d}"
+
+
+def to_srt(
+    transcript: Transcript, speaker_names: dict[str, str] | None = None
+) -> str:
+    """Връща транскрипта във формат SRT, по един субтитър на изказване."""
+    names = speaker_names or {}
+    cues: list[str] = []
+    number = 0
+    for turn in transcript.turns:
+        text = turn.text.strip()
+        if not text:
+            continue
+        number += 1
+        name = names.get(turn.speaker, turn.speaker)
+        start = format_srt_timestamp(turn.start)
+        end = format_srt_timestamp(turn.end)
+        cues.append(f"{number}\n{start} --> {end}\n{name}: {text}")
+    if not cues:
+        return ""
+    return "\n\n".join(cues) + "\n"
