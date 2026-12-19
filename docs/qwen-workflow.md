@@ -19,14 +19,29 @@ curl -s http://127.0.0.1:8888/v1/models
 ## 2. Вземи средата за Claude Code от Unsloth
 
 ```bash
-unsloth start claude --model unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS --no-launch
+unsloth start claude --model unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS \
+  --reasoning off --lean --max-seq-length 65536 --no-launch
 ```
 
+- `--reasoning off` е задължително. С включено мислене моделът се заклещва
+  при по-сложна задача: в теста с числата (задача 2) направи един опит и
+  после мисли ~50 минути до лимита (2 от 38 теста). Без мислене работи
+  итеративно (пише, тества, поправя) и стигна 37 от 38 за 30 минути.
+- `--lean` дава по-кратък системен промпт само с Bash, Read, Edit и Write.
+  Така при всеки ход има по-малко токени за обработка.
+- `--max-seq-length 65536`: контекстът по подразбиране е 208k, а за тези
+  задачи 64k стигат. Промяната презарежда модела.
+
 Командата генерира ключ `sk-uns…` и извежда `unset`/`export` редове и команда
-`claude ... --settings <файл>`.
+`claude ... --settings <файл> --tools=...`.
 
 - Запиши `unset`/`export` редовете в env файл в scratchpad-а, с `chmod 600`.
   Никога не показвай ключа в отговорите и не го записвай в git.
+- На Windows редовете са за PowerShell (`$env:X = "..."`,
+  `Remove-Item Env:X`). Превърни ги в bash формат. `CLAUDE_CODE_EXTRA_BODY`
+  съдържа `` `" `` (escape на PowerShell), който трябва да стане `"`:
+  `{"enable_thinking": false}`. `chmod 600` не прави нищо на NTFS.
+- Пътят до `--settings` файла се сменя при всяко пускане с други опции.
 - Не измисляй собствен `ANTHROPIC_AUTH_TOKEN`: Unsloth отговаря с
   `401 Invalid token payload`.
 
@@ -36,10 +51,18 @@ unsloth start claude --model unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS --no-launch
 git worktree add ../sekretar-bg-qwen -b qwen/task-N
 cd ../sekretar-bg-qwen
 uv venv .venv
-uv pip install --python .venv/bin/python -e ".[dev]"
+uv pip install --python .venv/bin/python -e ".[dev]" numpy
 ```
 
-Моделът работи само там и не пипа `main`.
+Моделът работи само там и не пипа `main`. `numpy` е нужен, защото
+`sekretar/transcribe.py` го импортира. Без него събирането на тестовете
+спира. bgmasr и torch в worktree-а не са нужни.
+
+На Windows venv-ът е в `.venv/Scripts/` (`python.exe`, `pytest.exe`), а не в
+`.venv/bin/`. Това важи и за пътищата в `--allowedTools`.
+
+За следваща задача използвай същия worktree с нов клон:
+`git checkout -b qwen/task-N main`.
 
 ## 4. Скрипт за пускане
 
@@ -49,18 +72,25 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 #!/bin/bash
 # употреба: run-qwen.sh <файл-със-задача> <лог>
 set -a; . <ENV>; set +a
-cd <WORKTREE>
-exec timeout 3600 claude -p "$(cat "$1")" --model "$ANTHROPIC_MODEL" \
+cd <WORKTREE> || exit 1
+export PYTHONIOENCODING=utf-8 PYTHONUTF8=1
+exec timeout 2700 claude -p "$(cat "$1")" --model "$ANTHROPIC_MODEL" \
   --exclude-dynamic-system-prompt-sections --settings <SETTINGS> \
-  --permission-mode acceptEdits \
-  --allowedTools "Read,Write,Edit,Glob,Grep,Bash(.venv/bin/pytest:*),Bash(.venv/bin/python:*),Bash(ls:*),Bash(mkdir:*)" \
+  --permission-mode acceptEdits --tools Bash,Read,Edit,Write \
+  --allowedTools "Read,Write,Edit,Bash(.venv/bin/pytest:*),Bash(.venv/bin/python:*),Bash(ls:*),Bash(mkdir:*)" \
   --disallowedTools "Agent,WebFetch,WebSearch" \
   --output-format stream-json --verbose > "$2" 2>&1
 ```
 
+- `PYTHONIOENCODING=utf-8`: без него на Windows `print` на кирилица гърми с
+  cp1252. В задача 2 моделът загуби последните си ходове точно в това.
+- Лимит 45 минути (2700 s). Задача с ~30 хода отнема около толкова.
+  При изтичане `timeout` връща код 124 и в лога няма ред с обобщение.
+
 Пускай го във фонов режим и изчакай известието, без да проверяваш периодично.
 Обобщението е в последния ред на лога (полета `result`, `num_turns`,
-`duration_ms`, `is_error`).
+`duration_ms`, `is_error`). Ако там пише `subtype: thinking_tokens`, моделът
+е изчерпал токените в мислене, т.е. мисленето не е изключено.
 
 ## 5. Цикъл за всяка задача
 
@@ -84,6 +114,21 @@ exec timeout 3600 claude -p "$(cat "$1")" --model "$ANTHROPIC_MODEL" \
 
 Спестяването спрямо това Claude да пише кода само е частично. Най-голямо е при
 големи механични задачи, където прегледът е много по-кратък от писането.
+
+### Опит досега
+
+| задача | резултат | време |
+|---|---|---|
+| 1. SRT експорт (малка, механична) | верен код, една правописна грешка в име на тест | 19 мин, 12 хода |
+| 2. Числа с думи → цифри, с мислене | 2 от 38 теста, заклещи се в мислене | 60 мин (лимит) |
+| 2. Същото, без мислене | 37 от 38 теста, кодът е 2× по-дълъг от нужното | 30 мин (лимит), 30 хода |
+
+- Моделът е бавен: около 1 минута на ход. Затова печелим токени на Claude,
+  а не време. Давай му задачи, които могат да работят във фонов режим,
+  докато Claude прави друго.
+- Подходящи задачи: добре описани, с готови тестове от Claude (тестовете са
+  спецификацията). Неподходящи: алгоритми с много гранични случаи, които
+  Claude пише по-бързо сам.
 
 ## 6. По желание: Unsloth MCP
 
@@ -111,3 +156,13 @@ claude mcp add --transport http --scope local unsloth-studio \
   worktree и ограничен списък от команди.
 - Хардуерната секция в CLAUDE.md описва първоначалния лаптоп (RTX 3060 Ti,
   8 GB). На друга машина провери колко VRAM има и избери квантизация според нея.
+- **Скорост на RTX 3060 Ti, 8 GB** (IQ4_XS, ~18 GB, повечето експерти на
+  модела смятат на процесора): ~20 токена/s генериране, ~245 токена/s
+  обработка на входа (64k контекст, без мислене). При 208k контекст: ~16
+  и ~175. И при 64k KV кешът е q8_0, защото f16 не се събира.
+- **Smart App Control (Windows 11)** блокира неподписани DLL-и (torchcodec,
+  pyarrow, `unsloth.exe` в Unsloth Studio). Блокиранията НЕ се виждат в
+  Protection History на Defender, а в лога `Microsoft-Windows-CodeIntegrity/Operational`
+  (събития 3033/3077, политика `VerifiedAndReputableDesktop`). Проверка:
+  `(Get-MpComputerStatus).SmartAppControlState`. `llama-server.exe` не беше
+  блокиран, т.е. бавността на модела не идва оттам.
