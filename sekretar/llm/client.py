@@ -98,11 +98,15 @@ class OpenAICompatClient(LlmClient):
         timeout: float = 600.0,
         temperature: float | None = 0.0,
         http_client: httpx.Client | None = None,
+        extra_body: dict[str, object] | None = None,
     ) -> None:
+        """``extra_body`` се добавя към всяка заявка — например
+        ``{"chat_template_kwargs": {"enable_thinking": False}}`` изключва мисленето."""
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.api_key = api_key
         self.temperature = temperature
+        self.extra_body = dict(extra_body or {})
         self._owns_http_client = http_client is None
         self._http = http_client or httpx.Client(timeout=timeout)
 
@@ -119,6 +123,7 @@ class OpenAICompatClient(LlmClient):
         }
         if self.temperature is not None:
             body["temperature"] = self.temperature
+        body.update(self.extra_body)
         try:
             response = self._http.post(f"{self.base_url}/chat/completions", json=body, headers=headers)
             response.raise_for_status()

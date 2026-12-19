@@ -293,3 +293,20 @@ def test_client_from_env_openai_с_зададени_стойности(monkeypat
     assert client.base_url == "http://gpu:9999/v1"
     assert client.model == "gguf-model"
     assert client.api_key == "key123"
+
+def test_openai_клиент_extra_body() -> None:
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["body"] = json.loads(request.content)
+        return _openai_response("ok")
+
+    client = OpenAICompatClient(
+        base_url="http://localhost:8888/v1",
+        model="test-model",
+        http_client=_mock_client(handler),
+        extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+    )
+    client.chat("s", "u")
+    assert captured["body"]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert captured["body"]["model"] == "test-model"
