@@ -62,7 +62,11 @@ must be in Bulgarian.
      Qwen completeness 0.91 / attribution 0.90 but mixed Cyrillic/Latin words and
      present-tense verbs; Gemma alone 0.46 / 0.31 and once filled `решение` when there
      was none; Qwen + Gemma proofreading kept 0.91 / 0.90 and removed the Latin words.
-     Re-check this choice when more meetings with reference protocols are available.
+     Second case (points 5–7, nine decisions with votes): Qwen 0.85 / 0.78 and the
+     right number of decisions per point in all runs; Gemma 0.59 / 0.67 and filed two
+     decisions under the wrong point (misled by "точка три… точка пета"). Neither model
+     caught a garbled vote against — `checks.check_votes` flags votes that do not add
+     up to the attendance. Re-check the choice when more meetings are available.
    - Proofreading is language-only and guarded: only text fields are sent (no times,
      speakers, votes); a fix is rejected when it changes numbers, drops glossary names or
      replaces a word with a different word (not just another form of it). Rejected fixes,
