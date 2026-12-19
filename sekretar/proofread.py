@@ -114,7 +114,7 @@ def _where(протокол: Протокол) -> dict[str, tuple[str, str]]:
 def same_word(a: str, b: str) -> bool:
     """Дали ``b`` е форма на същата дума като ``a`` (по общо ядро)."""
     if _LATIN_RE.search(a):
-        return True
+        return _LATIN_RE.search(b) is None
     if not (a.isalpha() and b.isalpha()):
         return a == b
     x, y = a.casefold(), b.casefold()
