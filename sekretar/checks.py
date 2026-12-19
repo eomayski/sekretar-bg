@@ -15,6 +15,11 @@ from sekretar.transcript import Transcript, format_timestamp
 # Дума на латиница от поне три букви — признак за отклонение към друг език
 # („работната groupe“). Термините от речника (UIA и т.н.) са разрешени.
 _LATIN_RE = re.compile(r"\b[A-Za-z]{3,}\b")
+# Дума, в която кирилица и латиница са смесени („Popита“, „недовeждане“) —
+# такава дума е винаги грешка, дори с една латинска буква.
+_WORD_RE = re.compile(r"\w+")
+_HAS_LATIN = re.compile(r"[A-Za-z]")
+_HAS_CYRILLIC = re.compile(r"[Ѐ-ӿ]")
 
 
 def check_statements(
@@ -48,15 +53,19 @@ def check_statements(
 
 
 def check_latin(протокол: Протокол, glossary: list[str] | None = None) -> list[str]:
-    """Търси думи на латиница в текстовите полета, освен термините от речника."""
+    """Търси думи на латиница (освен термините от речника) и думи със смесени азбуки."""
     allowed = {w for term in glossary or [] for w in _LATIN_RE.findall(term)}
     warnings: list[str] = []
 
     def scan(where: str, text: str | None) -> None:
         if not text:
             return
-        for word in _LATIN_RE.findall(text):
-            if word not in allowed:
+        for word in _WORD_RE.findall(text):
+            if not _HAS_LATIN.search(word):
+                continue
+            if _HAS_CYRILLIC.search(word):
+                warnings.append(f"{where}: смесени кирилица и латиница „{word}“.")
+            elif _LATIN_RE.fullmatch(word) and word not in allowed:
                 warnings.append(f"{where}: дума на латиница „{word}“.")
 
     for точка in протокол.точки:
