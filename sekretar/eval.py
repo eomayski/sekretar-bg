@@ -8,7 +8,8 @@
   (без значение от главни/малки букви). С ``говорител`` фактът се търси само
   в изказванията на този човек — така се проверява и приписването;
 * вярност — гласуването и решението съвпадат с очакваното (напр. null, ако
-  не е имало), няма забранени изрази и изказвания с грешен час/говорител;
+  не е имало), няма забранени изрази (освен след отрицание: „не се
+  гласуваха“ е вярно) и изказвания с грешен час/говорител;
 * език — думи на латиница и смесени азбуки (``sekretar.checks``);
 * JSON — колко заявки са били нужни до валиден отговор.
 
@@ -17,6 +18,7 @@
 
     python -m sekretar.eval run data/eval/случай.json --model unsloth/gemma-4-26B-A4B-it-GGUF --label gemma --runs 3
     python -m sekretar.eval score data/eval/случай.json чернова.json --label ръчно
+    python -m sekretar.eval rescore data/eval/случай.json   # след промяна на фактите
     python -m sekretar.eval report
 """
 
@@ -25,6 +27,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import statistics
 import sys
 import time
@@ -125,6 +128,18 @@ def fact_covered(факт: Факт, точка: Точка) -> bool:
     return all(any(s.lower() in text for s in group) for group in факт.търси)
 
 
+def find_forbidden(phrases: list[str], text: str) -> list[str]:
+    """Забранените изрази в ``text``, освен срещанията след „не“ („не се гласуваха“)."""
+    found: list[str] = []
+    for phrase in phrases:
+        for match in re.finditer(re.escape(phrase.lower()), text):
+            before = text[max(0, match.start() - 12) : match.start()]
+            if not re.search(r"\bне\b", before):
+                found.append(phrase)
+                break
+    return found
+
+
 def score_protocol(протокол: Протокол, loaded: _Loaded) -> dict[str, Any]:
     """Оценява една чернова спрямо очакванията на случая."""
     точки = {т.номер: т for т in протокол.точки}
@@ -155,7 +170,7 @@ def score_protocol(протокол: Протокол, loaded: _Loaded) -> dict[
                 expectations += 1
                 expectations_ok += (value is None) == flag
         text = _point_text(точка)
-        forbidden += [s for s in очакване.забранени if s.lower() in text]
+        forbidden += find_forbidden(очакване.забранени, text)
 
     statement_warnings = check_statements(протокол, loaded.transcript, loaded.speaker_names)
     latin_warnings = check_latin(протокол, loaded.glossary)
@@ -268,6 +283,9 @@ def main(argv: list[str] | None = None) -> int:
     score.add_argument("draft", metavar="DRAFT.json")
     score.add_argument("--label", required=True)
 
+    rescore = sub.add_parser("rescore", help="преоценява записаните чернови на случая (без LLM)")
+    rescore.add_argument("case", metavar="CASE.json")
+
     sub.add_parser("report", help="таблица от натрупаните резултати")
     args = parser.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8")
@@ -281,6 +299,19 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     loaded = load_case(args.case)
+    if args.command == "rescore":
+        rows = [json.loads(line) for line in args.results.read_text(encoding="utf-8").splitlines() if line]
+        count = 0
+        for row in rows:
+            if row["случай"] == loaded.случай.име and row.get("валиден") and row.get("чернова"):
+                протокол = Протокол.model_validate_json(Path(row["чернова"]).read_text(encoding="utf-8"))
+                row.update(score_protocol(протокол, loaded))
+                count += 1
+        args.results.write_text(
+            "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8"
+        )
+        print(f"Преоценени чернови: {count}", file=sys.stderr)
+        return 0
     if args.command == "score":
         протокол = Протокол.model_validate_json(Path(args.draft).read_text(encoding="utf-8"))
         row = {"случай": loaded.случай.име, "етикет": args.label, "чернова": str(args.draft),

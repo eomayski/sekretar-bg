@@ -3,7 +3,16 @@
 import json
 from pathlib import Path
 
-from sekretar.eval import Факт, fact_covered, load_case, main, report, run_once, score_protocol
+from sekretar.eval import (
+    Факт,
+    fact_covered,
+    find_forbidden,
+    load_case,
+    main,
+    report,
+    run_once,
+    score_protocol,
+)
 from sekretar.llm import LlmClient
 from sekretar.schema import Протокол, Точка
 
@@ -126,3 +135,21 @@ def test_report_и_score_команда(tmp_path: Path, capsys) -> None:
 
 def test_report_празен() -> None:
     assert report([]).count("\n") == 1
+
+
+def test_find_forbidden_пропуска_отрицание() -> None:
+    assert find_forbidden(["гласуваха"], "текстовете не се гласуваха.") == []
+    assert find_forbidden(["гласуваха"], "колегите гласуваха „за“.") == ["гласуваха"]
+    assert find_forbidden(["прие решение"], "съветът не прие решение, но после прие решение.") == ["прие решение"]
+
+
+def test_rescore_обновява_оценките(tmp_path: Path) -> None:
+    draft = tmp_path / "draft.json"
+    draft.write_text(_protocol(None).model_dump_json(), encoding="utf-8")
+    results = tmp_path / "results.jsonl"
+    row = {"случай": "проба", "етикет": "а", "секунди": 5, "заявки": 1, "валиден": True,
+           "чернова": str(draft), "пълнота": 0.0}
+    results.write_text(json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
+    assert main(["--results", str(results), "rescore", str(_case(tmp_path))]) == 0
+    updated = json.loads(results.read_text(encoding="utf-8"))
+    assert updated["пълнота"] == 0.5 and updated["секунди"] == 5
