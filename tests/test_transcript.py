@@ -10,6 +10,7 @@ from sekretar.transcript import (
     format_timestamp,
     format_transcript,
     load_transcript,
+    speaker_label,
     to_srt,
 )
 
@@ -169,3 +170,20 @@ def test_to_srt_празен_транскрипт() -> None:
         ]
     )
     assert to_srt(only_empty) == ""
+
+def test_transcript_приема_формата_на_bgmasr() -> None:
+    transcript = Transcript.model_validate(
+        {
+            "text": "Добър ден.",
+            "words": [{"w": "Добър", "start": 0.5, "end": 0.8, "conf": 0.9, "spk": 0}],
+            "turns": [{"speaker": 0, "start": 0.5, "end": 1.2, "text": "Добър ден."}],
+        }
+    )
+    assert transcript.words[0].word == "Добър"
+    assert transcript.turns[0].speaker == "SPEAKER_00"
+
+
+def test_speaker_label() -> None:
+    assert speaker_label(0) == "SPEAKER_00"
+    assert speaker_label(12) == "SPEAKER_12"
+    assert speaker_label("SPEAKER_03") == "SPEAKER_03"

@@ -9,26 +9,38 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
 
 class Word(BaseModel):
     """Една разпозната дума с тайминг.
 
+    bgmasr записва думата под ключ ``w``; приема се и ``word``.
     ``orig`` се появява само при думи, коригирани от KenLM езиковия модел.
     """
 
     model_config = ConfigDict(extra="ignore")
 
-    word: str
+    word: str = Field(validation_alias=AliasChoices("word", "w"))
     start: float
     end: float
     conf: float | None = None
     orig: str | None = None
 
 
+def speaker_label(speaker: int | str) -> str:
+    """Превръща номера на говорител от bgmasr (0, 1, …) в етикет ``SPEAKER_00``."""
+    if isinstance(speaker, int):
+        return f"SPEAKER_{speaker:02d}"
+    return speaker
+
+
 class Turn(BaseModel):
-    """Един последователен изказване на един говорител."""
+    """Един последователен изказване на един говорител.
+
+    bgmasr номерира говорителите с числа; те се превръщат в етикети
+    ``SPEAKER_00``, ``SPEAKER_01`` и т.н.
+    """
 
     model_config = ConfigDict(extra="ignore")
 
@@ -36,6 +48,13 @@ class Turn(BaseModel):
     start: float
     end: float
     text: str
+
+    @field_validator("speaker", mode="before")
+    @classmethod
+    def _етикет(cls, value: object) -> object:
+        if isinstance(value, int) and not isinstance(value, bool):
+            return speaker_label(value)
+        return value
 
 
 class Transcript(BaseModel):
