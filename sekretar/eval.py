@@ -18,6 +18,7 @@
 
     python -m sekretar.eval run data/eval/случай.json --model unsloth/gemma-4-26B-A4B-it-GGUF --label gemma --runs 3
     python -m sekretar.eval score data/eval/случай.json чернова.json --label ръчно
+    python -m sekretar.eval proofread data/eval/случай.json --model unsloth/gemma-4-26B-A4B-it-GGUF --from-label qwen --label qwen+gemma
     python -m sekretar.eval rescore data/eval/случай.json   # след промяна на фактите
     python -m sekretar.eval report
 """
@@ -41,6 +42,7 @@ from sekretar.checks import check_latin, check_statements
 from sekretar.draft import draft_protocol
 from sekretar.glossary import load_glossary
 from sekretar.llm import LlmClient, LlmError, OpenAICompatClient
+from sekretar.proofread import changed_fields, proofread
 from sekretar.schema import Протокол, Точка
 from sekretar.transcript import Transcript, load_transcript
 
@@ -261,22 +263,47 @@ def report(rows: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def _add_model_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("case", metavar="CASE.json")
+    parser.add_argument("--model", required=True)
+    parser.add_argument("--base-url", default=os.environ.get("SEKRETAR_LLM_BASE_URL", "http://127.0.0.1:8888/v1"))
+    parser.add_argument("--temperature", type=float, help="по подразбиране — препоръката на модела")
+    parser.add_argument("--no-thinking", action="store_true", help="изключва мисленето на модела")
+    parser.add_argument("--timeout", type=float, default=1800.0)
+    parser.add_argument("--out-dir", type=Path, default=Path("data/eval/runs"))
+
+
+def _client(args: argparse.Namespace) -> OpenAICompatClient:
+    extra = {"chat_template_kwargs": {"enable_thinking": False}} if args.no_thinking else None
+    return OpenAICompatClient(
+        base_url=args.base_url,
+        model=args.model,
+        api_key=os.environ.get("SEKRETAR_LLM_API_KEY"),
+        timeout=args.timeout,
+        temperature=args.temperature,
+        extra_body=extra,
+    )
+
+
+def _read_rows(path: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+
+
 def main(argv: list[str] | None = None) -> int:
-    """Команден ред: run / score / report."""
+    """Команден ред: run / proofread / score / rescore / report."""
     parser = argparse.ArgumentParser(prog="python -m sekretar.eval", description=__doc__.split("\n")[0])
     parser.add_argument("--results", type=Path, default=DEFAULT_RESULTS, help="JSONL файл с резултатите")
     sub = parser.add_subparsers(dest="command", required=True)
 
     run = sub.add_parser("run", help="пуска модел N пъти върху случай")
-    run.add_argument("case", metavar="CASE.json")
-    run.add_argument("--model", required=True)
+    _add_model_args(run)
     run.add_argument("--label", help="етикет в таблицата (по подразбиране — моделът)")
     run.add_argument("--runs", type=int, default=1)
-    run.add_argument("--base-url", default=os.environ.get("SEKRETAR_LLM_BASE_URL", "http://127.0.0.1:8888/v1"))
-    run.add_argument("--temperature", type=float, help="по подразбиране — препоръката на модела")
-    run.add_argument("--no-thinking", action="store_true", help="изключва мисленето на модела")
-    run.add_argument("--timeout", type=float, default=1800.0)
-    run.add_argument("--out-dir", type=Path, default=Path("data/eval/runs"))
+
+    fix = sub.add_parser("proofread", help="езикова корекция на черновите с даден етикет")
+    _add_model_args(fix)
+    fix.add_argument("--from-label", required=True, help="етикетът на черновите за корекция")
+    fix.add_argument("--label", required=True, help="етикет на коригираните чернови")
 
     score = sub.add_parser("score", help="оценява готова чернова без LLM")
     score.add_argument("case", metavar="CASE.json")
@@ -294,13 +321,12 @@ def main(argv: list[str] | None = None) -> int:
         if not args.results.exists():
             print(f"Няма резултати: {args.results}", file=sys.stderr)
             return 1
-        rows = [json.loads(line) for line in args.results.read_text(encoding="utf-8").splitlines() if line]
-        print(report(rows))
+        print(report(_read_rows(args.results)))
         return 0
 
     loaded = load_case(args.case)
     if args.command == "rescore":
-        rows = [json.loads(line) for line in args.results.read_text(encoding="utf-8").splitlines() if line]
+        rows = _read_rows(args.results)
         count = 0
         for row in rows:
             if row["случай"] == loaded.случай.име and row.get("валиден") and row.get("чернова"):
@@ -321,18 +347,33 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(row, ensure_ascii=False, indent=1))
         return 0
 
-    label = args.label or args.model
-    extra = {"chat_template_kwargs": {"enable_thinking": False}} if args.no_thinking else None
-    client = OpenAICompatClient(
-        base_url=args.base_url,
-        model=args.model,
-        api_key=os.environ.get("SEKRETAR_LLM_API_KEY"),
-        timeout=args.timeout,
-        temperature=args.temperature,
-        extra_body=extra,
-    )
+    client = _client(args)
     out_dir = args.out_dir / loaded.случай.име
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    if args.command == "proofread":
+        sources = [r for r in _read_rows(args.results) if r["случай"] == loaded.случай.име
+                   and r["етикет"] == args.from_label and r.get("валиден") and r.get("чернова")]
+        for i, source in enumerate(sources, start=1):
+            before = Протокол.model_validate_json(Path(source["чернова"]).read_text(encoding="utf-8"))
+            began = time.time()
+            row = {"случай": loaded.случай.име, "етикет": args.label, "модел": args.model,
+                   "от": source["чернова"], "мислене": not args.no_thinking}
+            try:
+                after, warnings = proofread(client, before, loaded.glossary)
+            except LlmError as exc:
+                row.update({"секунди": round(time.time() - began), "валиден": False, "грешка": str(exc)[:300]})
+            else:
+                draft_path = out_dir / f"{args.label}-{time.strftime('%Y%m%d-%H%M%S')}.json"
+                draft_path.write_text(after.model_dump_json(indent=2) + "\n", encoding="utf-8")
+                row.update({"секунди": round(time.time() - began), "валиден": True, "чернова": str(draft_path),
+                            "поправени_полета": changed_fields(before, after), "отхвърлени": warnings})
+                row.update(score_protocol(after, loaded))
+            _append(args.results, row)
+            print(f"[{i}/{len(sources)}] {args.label}: {json.dumps(row, ensure_ascii=False)}", flush=True)
+        return 0
+
+    label = args.label or args.model
     for i in range(1, args.runs + 1):
         протокол, row = run_once(client, loaded)
         stamp = time.strftime("%Y%m%d-%H%M%S")
