@@ -87,6 +87,15 @@ must be in Bulgarian.
    by opinion.
 8. **Export** — DOCX/PDF from a fixed template (the official protocol format); archive
    per meeting: recording / transcript / approved protocol.
+9. **Two versions of the protocol** (decided 2026-12-19):
+   - The draft and the approved protocol keep **full names** of everyone, including
+     people outside the body (appointed lawyers, people writing in the chat). This full
+     protocol is the internal record.
+   - A separate, later **anonymization step (AI)** produces the public version, where
+     people outside the body are reduced to initials ("Н.Т.", "И.Я."), as in the
+     organization's published protocols. Do not anonymize in the drafting prompt.
+   - Developers only have access to the **anonymized** protocols. Eval facts must not
+     depend on full names of people outside the body (the reference has only initials).
 
 ## Stack
 
@@ -124,6 +133,7 @@ must be in Bulgarian.
 7. FastAPI + DB.
 8. Frontend editor.
 9. DOCX/PDF export.
+10. Anonymization step for the public version (people outside the body → initials).
 
 ## Code rules
 
