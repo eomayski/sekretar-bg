@@ -22,13 +22,13 @@ class Гласуване(BaseModel):
 
 
 class Точка(BaseModel):
-    """Една точка от дневния реда с обсъждение, предложение и решение."""
+    """Една точка от дневния реда с обсъждане, предложение и решение."""
 
     model_config = ConfigDict(extra="forbid")
 
     номер: int = Field(ge=1)
     заглавие: str
-    обсъждение: str
+    обсъждане: str
     предложение: str | None = None
     гласуване: Гласуване | None = None
     решение: str | None = None
