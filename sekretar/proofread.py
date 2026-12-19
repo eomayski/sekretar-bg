@@ -125,7 +125,7 @@ def same_word(a: str, b: str) -> bool:
 
 
 def _is_minor(token: str) -> bool:
-    return len(token) <= _SHORT or not token.isalnum()
+    return len(token) <= _SHORT or not any(c.isalnum() for c in token)
 
 
 def word_changes(original: str, fixed: str) -> list[str]:
@@ -137,6 +137,10 @@ def word_changes(original: str, fixed: str) -> list[str]:
             continue
         old = [t for t in a[i1:i2] if not _is_minor(t)]
         new = [t for t in b[j1:j2] if not _is_minor(t)]
+        # Счупена дума с латиница („работнатаgroupта“) може да стане и две думи,
+        # стига поправката вече да е изцяло на кирилица.
+        if old and all(_LATIN_RE.search(t) for t in old) and not any(_LATIN_RE.search(t) for t in new):
+            continue
         if len(old) != len(new) or not all(same_word(x, y) for x, y in zip(old, new)):
             bad.append(f"„{' '.join(a[i1:i2])}“ → „{' '.join(b[j1:j2])}“")
     return bad
