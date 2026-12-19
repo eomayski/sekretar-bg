@@ -264,3 +264,12 @@ def test_cli_празна_агенда_връща_едино(
 def test_фикстурата_съдържа_неразбираемо_изказване() -> None:
     transcript = load_transcript(FIXTURES / "mock_meeting.json")
     assert any("(неразбираемо)" in turn.text for turn in transcript.turns)
+
+def test_draft_protocol_подава_числата_с_цифри() -> None:
+    client = _StubClient(_stub_answer())
+    transcript = Transcript(
+        turns=[Turn(speaker="SPEAKER_00", start=0.0, end=5.0, text="Гласуваха дванайсет, против двама.")]
+    )
+    draft_protocol(client, transcript, AGENDA, "Общински съвет", "2026-03-31")
+    user_prompt = client.calls[0][1]
+    assert "Гласуваха 12, против двама." in user_prompt

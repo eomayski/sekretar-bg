@@ -12,7 +12,9 @@ import json
 import sys
 from pathlib import Path
 
+from sekretar.glossary import load_glossary
 from sekretar.llm import LlmClient, LlmError, client_from_env
+from sekretar.numbers import normalize_numbers
 from sekretar.schema import Протокол
 from sekretar.transcript import Transcript, format_transcript, load_transcript
 
@@ -74,7 +76,7 @@ def draft_protocol(
     if not transcript.turns:
         raise ValueError("Транскриптът не съдържа изказвания — не може да се състави протокол.")
 
-    transcript_text = format_transcript(transcript, speaker_names)
+    transcript_text = normalize_numbers(format_transcript(transcript, speaker_names))
     user_prompt = build_user_prompt(transcript_text, agenda, орган, дата, glossary)
     return client.complete_json(SYSTEM_PROMPT, user_prompt, Протокол)
 
@@ -144,7 +146,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         agenda = _read_lines(args.agenda)
-        glossary = _read_lines(args.glossary) if args.glossary else None
+        glossary = load_glossary(args.glossary).terms() if args.glossary else None
         speaker_names: dict[str, str] | None = None
         if args.speakers:
             with open(args.speakers, encoding="utf-8") as file:
