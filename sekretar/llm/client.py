@@ -11,7 +11,7 @@ import json
 import os
 import re
 from abc import ABC, abstractmethod
-from typing import TypeVar
+from typing import Any, TypeVar
 
 import httpx
 from pydantic import BaseModel, ValidationError
@@ -107,6 +107,8 @@ class OpenAICompatClient(LlmClient):
         self.api_key = api_key
         self.temperature = temperature
         self.extra_body = dict(extra_body or {})
+        # Натрупани токени и скорост от отговорите (за eval) — вж. ``_record``.
+        self.stats: dict[str, float] = {}
         self._owns_http_client = http_client is None
         self._http = http_client or httpx.Client(timeout=timeout)
 
@@ -128,6 +130,7 @@ class OpenAICompatClient(LlmClient):
             response = self._http.post(f"{self.base_url}/chat/completions", json=body, headers=headers)
             response.raise_for_status()
             data = response.json()
+            self._record(data)
             choice = data["choices"][0]
             if choice.get("finish_reason") == "length":
                 raise LlmError(
@@ -143,6 +146,20 @@ class OpenAICompatClient(LlmClient):
             return content
         except (httpx.HTTPError, KeyError, ValueError) as exc:
             raise LlmError(f"OpenAI-съвместимият API върна грешка: {exc}") from exc
+
+    def _record(self, data: dict[str, Any]) -> None:
+        """Натрупва броя токени от ``usage`` и скоростта от ``timings`` (llama.cpp)."""
+        usage = data.get("usage") or {}
+        timings = data.get("timings") or {}
+        message = (data.get("choices") or [{}])[0].get("message") or {}
+        s = self.stats
+        s["входни_токени"] = s.get("входни_токени", 0) + usage.get("prompt_tokens", 0)
+        s["изходни_токени"] = s.get("изходни_токени", 0) + usage.get("completion_tokens", 0)
+        s["мислене_знаци"] = s.get("мислене_знаци", 0) + len(message.get("reasoning_content") or "")
+        if "prompt_per_second" in timings:
+            s["вход_т/с"] = round(timings["prompt_per_second"], 1)
+        if "predicted_per_second" in timings:
+            s["изход_т/с"] = round(timings["predicted_per_second"], 1)
 
     def close(self) -> None:
         if self._owns_http_client:
@@ -211,6 +228,8 @@ def client_from_env() -> LlmClient:
             base_url=os.environ.get("SEKRETAR_LLM_BASE_URL", "http://127.0.0.1:8888/v1"),
             model=os.environ.get("SEKRETAR_LLM_MODEL", "unsloth/Qwen4-35B-A3B-GGUF"),
             api_key=os.environ.get("SEKRETAR_LLM_API_KEY"),
+            # С мислене локалният модел пише ~30 000 токена за чернова (~20 мин).
+            timeout=float(os.environ.get("SEKRETAR_LLM_TIMEOUT", "3600")),
         )
 
     if backend == "anthropic":

@@ -310,3 +310,18 @@ def test_openai_клиент_extra_body() -> None:
     client.chat("s", "u")
     assert captured["body"]["chat_template_kwargs"] == {"enable_thinking": False}
     assert captured["body"]["model"] == "test-model"
+
+
+def test_openai_клиент_натрупва_токени_и_скорост() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": "{}", "reasoning_content": "мисля"}}],
+            "usage": {"prompt_tokens": 1000, "completion_tokens": 200},
+            "timings": {"prompt_per_second": 151.23, "predicted_per_second": 19.87},
+        })
+
+    client = OpenAICompatClient(base_url="http://x/v1", model="m", http_client=_mock_client(handler))
+    client.chat("с", "п")
+    client.chat("с", "п")
+    assert client.stats == {"входни_токени": 2000, "изходни_токени": 400, "мислене_знаци": 10,
+                            "вход_т/с": 151.2, "изход_т/с": 19.9}

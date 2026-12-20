@@ -76,6 +76,14 @@ must be in Bulgarian.
      decisions under the wrong point (misled by "точка три… точка пета"). Neither model
      caught a garbled vote against — `checks.check_votes` flags votes that do not add
      up to the attendance. Re-check the choice when more meetings are available.
+   - **Thinking stays on for drafts** (2026-12-20). Draft time is driven by thinking,
+     not by input length: points 5–7 (18k input tokens) took 1233 s with ~31k output
+     tokens (~24k of them thinking) vs 222–408 s and ~7k tokens without. Without
+     thinking quality was unstable: point 2 attribution 0.69 vs 0.90, one run with 0
+     of 1 decisions, one run with whole statements written in English (40 Latin words).
+     LLM timeout is therefore 3600 s (`SEKRETAR_LLM_TIMEOUT`). NemoChonk-Nano-95B-A7B
+     (IQ2_XXS) wrote the best Bulgarian but was 5× slower (3447 s) with completeness
+     0.79 / attribution 0.69 on point 2 — rejected.
    - Proofreading is language-only and guarded: only text fields are sent (no times,
      speakers, votes); a fix is rejected when it changes numbers, drops glossary names or
      replaces a word with a different word (not just another form of it). Rejected fixes,

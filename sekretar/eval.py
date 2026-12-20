@@ -229,6 +229,9 @@ def run_once(client: LlmClient, loaded: _Loaded) -> tuple[Протокол | Non
     """Едно пускане: чернова, време, брой заявки и оценка (или грешката)."""
     counting = _CountingClient(client)
     случай = loaded.случай
+    stats = getattr(client, "stats", None)
+    if isinstance(stats, dict):
+        stats.clear()
     began = time.time()
     try:
         протокол = draft_protocol(
@@ -244,8 +247,8 @@ def run_once(client: LlmClient, loaded: _Loaded) -> tuple[Протокол | Non
         )
     except LlmError as exc:
         return None, {"секунди": round(time.time() - began), "заявки": counting.calls,
-                      "валиден": False, "грешка": str(exc)[:300]}
-    result = {"секунди": round(time.time() - began), "заявки": counting.calls, "валиден": True}
+                      **(stats or {}), "валиден": False, "грешка": str(exc)[:300]}
+    result = {"секунди": round(time.time() - began), "заявки": counting.calls, **(stats or {}), "валиден": True}
     result.update(score_protocol(протокол, loaded))
     return протокол, result
 
@@ -295,7 +298,7 @@ def _add_model_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--base-url", default=os.environ.get("SEKRETAR_LLM_BASE_URL", "http://127.0.0.1:8888/v1"))
     parser.add_argument("--temperature", type=float, help="по подразбиране — препоръката на модела")
     parser.add_argument("--no-thinking", action="store_true", help="изключва мисленето на модела")
-    parser.add_argument("--timeout", type=float, default=1800.0)
+    parser.add_argument("--timeout", type=float, default=3600.0)
     parser.add_argument("--out-dir", type=Path, default=Path("data/eval/runs"))
 
 
