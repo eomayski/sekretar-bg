@@ -9,6 +9,13 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+api = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "sqlalchemy>=2.0",
+    "psycopg[binary]>=3.2",
+    "python-multipart>=0.0.9",
+]
 dev = ["pytest>=8"]
 
 [tool.pytest.ini_options]

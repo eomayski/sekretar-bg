@@ -1,0 +1,306 @@
+"""HTTP API (FastAPI) за редактора на секретаря.
+
+Пускане: ``uvicorn sekretar.api:app`` и отделно работник ``python -m sekretar.worker``.
+
+Поток: качване на запис → транскрипция → чернова → (корекция) → редакция
+от секретаря (всяка запазена редакция е нова версия) → одобрение. След
+одобрение протоколът не се променя.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+from collections.abc import Iterator
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Annotated, Any
+
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, ValidationError
+from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
+
+from sekretar import db, jobs
+from sekretar.checks import check_protocol
+from sekretar.schema import Протокол
+from sekretar.transcript import Transcript
+
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_SUFFIX_RE = re.compile(r"^\.[A-Za-z0-9]{1,5}$")
+
+
+class OrganizationIn(BaseModel):
+    slug: str
+    name: str
+    glossary: str = ""
+
+
+class OrganizationOut(OrganizationIn):
+    id: int
+
+
+class JobOut(BaseModel):
+    id: int
+    kind: str
+    status: str
+    error: str | None
+    created_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None
+
+
+class VersionSummary(BaseModel):
+    version: int
+    kind: str
+    approved: bool
+    created_at: datetime
+
+
+class MeetingOut(BaseModel):
+    id: int
+    organization: str
+    date: str
+    agenda: list[str]
+    present: list[str] | None
+    absent: list[str]
+    status: str
+    created_at: datetime
+    jobs: list[JobOut]
+    versions: list[VersionSummary]
+
+
+class VersionOut(VersionSummary):
+    protocol: Протокол
+    review: list[dict[str, Any]]
+    warnings: list[str]
+
+
+def _lines(text: str | None) -> list[str]:
+    return [line.strip() for line in (text or "").splitlines() if line.strip()]
+
+
+def _meeting_out(m: db.Meeting) -> MeetingOut:
+    return MeetingOut(
+        id=m.id, organization=m.organization.slug, date=m.date, agenda=m.agenda,
+        present=m.present, absent=m.absent, status=m.status, created_at=m.created_at,
+        jobs=[JobOut.model_validate(j, from_attributes=True) for j in m.jobs],
+        versions=[VersionSummary.model_validate(v, from_attributes=True) for v in m.versions],
+    )
+
+
+def _version_out(v: db.ProtocolVersion) -> VersionOut:
+    return VersionOut(
+        version=v.version, kind=v.kind, approved=v.approved, created_at=v.created_at,
+        protocol=Протокол.model_validate(v.data), review=v.review, warnings=v.warnings,
+    )
+
+
+def get_session(request: Request) -> Iterator[Session]:
+    with request.app.state.session_factory() as session:
+        yield session
+
+
+SessionDep = Annotated[Session, Depends(get_session)]
+
+
+def create_app(
+    session_factory: sessionmaker | None = None, recordings_dir: str | Path | None = None
+) -> FastAPI:
+    """Приложението; тестовете подават своя база и папка за записите."""
+    factory = session_factory or db.make_session_factory(db.make_engine())
+    recordings = Path(recordings_dir or os.environ.get("SEKRETAR_RECORDINGS_DIR", "data/recordings"))
+
+    app = FastAPI(title="Секретар — протоколи от заседания")
+    app.state.session_factory = factory
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=os.environ.get("SEKRETAR_CORS_ORIGINS", "http://localhost:5173").split(","),
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    def meeting_or_404(session: Session, meeting_id: int) -> db.Meeting:
+        meeting = session.get(db.Meeting, meeting_id)
+        if meeting is None:
+            raise HTTPException(404, "Няма такова заседание.")
+        return meeting
+
+    # --- Организации -------------------------------------------------------
+
+    @app.post("/organizations", response_model=OrganizationOut, status_code=201)
+    def create_organization(body: OrganizationIn, session: SessionDep) -> db.Organization:
+        if session.scalar(select(db.Organization).where(db.Organization.slug == body.slug)):
+            raise HTTPException(409, f"Организация „{body.slug}“ вече съществува.")
+        org = db.Organization(**body.model_dump())
+        session.add(org)
+        session.commit()
+        return org
+
+    @app.get("/organizations", response_model=list[OrganizationOut])
+    def list_organizations(session: SessionDep) -> list[db.Organization]:
+        return list(session.scalars(select(db.Organization).order_by(db.Organization.id)))
+
+    @app.put("/organizations/{slug}", response_model=OrganizationOut)
+    def update_organization(slug: str, body: OrganizationIn, session: SessionDep) -> db.Organization:
+        org = session.scalar(select(db.Organization).where(db.Organization.slug == slug))
+        if org is None:
+            raise HTTPException(404, "Няма такава организация.")
+        org.name, org.glossary = body.name, body.glossary
+        session.commit()
+        return org
+
+    # --- Заседания ---------------------------------------------------------
+
+    @app.post("/meetings", response_model=MeetingOut, status_code=201)
+    def create_meeting(
+        session: SessionDep,
+        organization: Annotated[str, Form()],
+        date: Annotated[str, Form(description="ГГГГ-ММ-ДД")],
+        agenda: Annotated[str, Form(description="по една точка на ред")],
+        recording: Annotated[UploadFile, File()],
+        present: Annotated[str | None, Form(description="по едно име на ред")] = None,
+        absent: Annotated[str | None, Form()] = None,
+        transcript: Annotated[UploadFile | None, File(description="готов транскрипт — без ASR")] = None,
+    ) -> MeetingOut:
+        org = session.scalar(select(db.Organization).where(db.Organization.slug == organization))
+        if org is None:
+            raise HTTPException(404, f"Няма организация „{organization}“.")
+        if not _DATE_RE.match(date):
+            raise HTTPException(422, "Датата трябва да е във формат ГГГГ-ММ-ДД.")
+        points = _lines(agenda)
+        if not points:
+            raise HTTPException(422, "Дневният ред е празен.")
+        transcript_data: dict[str, Any] | None = None
+        if transcript is not None:
+            try:
+                transcript_data = Transcript.model_validate_json(transcript.file.read()).model_dump(mode="json")
+            except ValidationError as exc:
+                raise HTTPException(422, f"Транскриптът не е валиден: {exc}") from exc
+
+        meeting = db.Meeting(organization=org, date=date, agenda=points,
+                             present=_lines(present) or None, absent=_lines(absent), recording_path="")
+        session.add(meeting)
+        session.flush()
+        suffix = Path(recording.filename or "").suffix.lower()
+        target = recordings / str(meeting.id) / f"запис{suffix if _SUFFIX_RE.match(suffix) else ''}"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("wb") as out:
+            shutil.copyfileobj(recording.file, out)
+        meeting.recording_path = str(target)
+
+        if transcript_data is not None:
+            jobs.save_transcript(session, meeting, transcript_data)
+            jobs.enqueue(session, meeting, jobs.ЧЕРНОВА)
+        else:
+            jobs.enqueue(session, meeting, jobs.ТРАНСКРИПЦИЯ)
+        session.commit()
+        session.refresh(meeting)
+        return _meeting_out(meeting)
+
+    @app.get("/meetings", response_model=list[MeetingOut])
+    def list_meetings(session: SessionDep) -> list[MeetingOut]:
+        meetings = session.scalars(select(db.Meeting).order_by(db.Meeting.id.desc()))
+        return [_meeting_out(m) for m in meetings]
+
+    @app.get("/meetings/{meeting_id}", response_model=MeetingOut)
+    def get_meeting(meeting_id: int, session: SessionDep) -> MeetingOut:
+        return _meeting_out(meeting_or_404(session, meeting_id))
+
+    @app.get("/meetings/{meeting_id}/recording")
+    def get_recording(meeting_id: int, session: SessionDep) -> FileResponse:
+        """Записът за плейъра (поддържа Range — превъртане до дума)."""
+        path = Path(meeting_or_404(session, meeting_id).recording_path)
+        if not path.exists():
+            raise HTTPException(404, "Записът липсва на диска.")
+        return FileResponse(path)
+
+    @app.get("/meetings/{meeting_id}/transcript")
+    def get_transcript(meeting_id: int, session: SessionDep) -> dict[str, Any]:
+        meeting = meeting_or_404(session, meeting_id)
+        if meeting.transcript is None:
+            raise HTTPException(404, "Заседанието още няма транскрипт.")
+        return {"transcript": meeting.transcript.data, "identification": meeting.transcript.identification}
+
+    @app.post("/meetings/{meeting_id}/draft", response_model=JobOut, status_code=202)
+    def redraft(meeting_id: int, session: SessionDep) -> db.Job:
+        """Нова чернова от LLM-а (например след поправка на речника)."""
+        meeting = meeting_or_404(session, meeting_id)
+        if meeting.transcript is None:
+            raise HTTPException(409, "Заседанието още няма транскрипт.")
+        if any(v.approved for v in meeting.versions):
+            raise HTTPException(409, "Протоколът е одобрен.")
+        job = jobs.enqueue(session, meeting, jobs.ЧЕРНОВА)
+        session.commit()
+        return job
+
+    # --- Протокол ----------------------------------------------------------
+
+    @app.get("/meetings/{meeting_id}/protocol", response_model=VersionOut)
+    def get_protocol(meeting_id: int, session: SessionDep, version: int | None = None) -> VersionOut:
+        """Последната версия или ``?version=N``."""
+        meeting = meeting_or_404(session, meeting_id)
+        found = [v for v in meeting.versions if version is None or v.version == version]
+        if not found:
+            raise HTTPException(404, "Няма такава версия на протокола.")
+        return _version_out(found[-1])
+
+    @app.put("/meetings/{meeting_id}/protocol", response_model=VersionOut)
+    def save_protocol(meeting_id: int, body: Протокол, session: SessionDep) -> VersionOut:
+        """Запазва редакция на секретаря като нова версия и пуска проверките отново."""
+        meeting = meeting_or_404(session, meeting_id)
+        warnings: list[str] = []
+        if meeting.transcript is not None:
+            warnings = check_protocol(body, jobs.transcript_of(meeting), glossary=jobs.glossary_terms(meeting))
+        try:
+            version = jobs.add_version(session, meeting, "редакция", body, warnings=warnings)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        meeting.status = "за преглед"
+        session.commit()
+        return _version_out(version)
+
+    @app.post("/meetings/{meeting_id}/protocol/{version}/approve", response_model=VersionOut)
+    def approve(meeting_id: int, version: int, session: SessionDep) -> VersionOut:
+        """Одобрява версия — само последната, за да не се загуби по-нова редакция."""
+        meeting = meeting_or_404(session, meeting_id)
+        current = jobs.latest(meeting)
+        if current is None or current.version != version:
+            raise HTTPException(409, "Може да се одобри само последната версия на протокола.")
+        if current.approved:
+            raise HTTPException(409, "Тази версия вече е одобрена.")
+        if any(j.status in ("чака", "работи") for j in meeting.jobs):
+            raise HTTPException(409, "Има незавършена задача за това заседание.")
+        current.approved = True
+        current.approved_at = datetime.now(UTC)
+        meeting.status = "одобрен"
+        session.commit()
+        return _version_out(current)
+
+    # --- Задачи ------------------------------------------------------------
+
+    @app.post("/jobs/{job_id}/retry", response_model=JobOut, status_code=202)
+    def retry(job_id: int, session: SessionDep) -> db.Job:
+        job = session.get(db.Job, job_id)
+        if job is None:
+            raise HTTPException(404, "Няма такава задача.")
+        if job.status != "грешка":
+            raise HTTPException(409, "Повтарят се само задачи с грешка (и само веднъж).")
+        job.status = "повторена"
+        new = jobs.enqueue(session, job.meeting, job.kind)
+        session.commit()
+        return new
+
+    return app
+
+
+def __getattr__(name: str) -> FastAPI:
+    # ``uvicorn sekretar.api:app`` — приложението се създава при първо поискване,
+    # за да не отваря база при импорт (тестовете ползват create_app).
+    if name == "app":
+        globals()["app"] = application = create_app()
+        return application
+    raise AttributeError(name)

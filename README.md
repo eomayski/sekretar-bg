@@ -1,0 +1,50 @@
+# Секретар — чернова на протокол от запис на заседание
+
+От аудио/видео запис на заседание на колективен орган системата съставя
+**чернова** на протокол на български. Секретарят я редактира и одобрява —
+протоколът е документ с правна сила, системата само предлага.
+
+Подробности за архитектурата и решенията: [CLAUDE.md](CLAUDE.md).
+
+## Инсталиране
+
+```sh
+uv venv --python 3.12 .venv
+uv pip install --python .venv -e ".[api,dev]"
+# bgmasr (ASR) — виж CLAUDE.md, стъпка 2 от pipeline-а
+```
+
+## Пускане
+
+Локален LLM (Unsloth Studio / llama.cpp / Ollama) с OpenAI-съвместимо API:
+
+```sh
+export SEKRETAR_LLM_BASE_URL=http://127.0.0.1:8888/v1
+export SEKRETAR_LLM_MODEL=unsloth/Qwen4-35B-A3B-GGUF
+export SEKRETAR_LLM_API_KEY=...            # ако сървърът иска ключ
+export SEKRETAR_PROOFREAD_MODEL=...        # по желание — езикова корекция
+```
+
+База: SQLite (`data/sekretar.db`) по подразбиране или PostgreSQL:
+
+```sh
+docker compose up -d
+export SEKRETAR_DATABASE_URL=postgresql+psycopg://sekretar:sekretar@localhost:5432/sekretar
+```
+
+API и работник (два процеса):
+
+```sh
+uvicorn sekretar.api:app --port 8000
+python -m sekretar.worker
+```
+
+Документация на API-то: http://localhost:8000/docs
+
+Записите, транскриптите, протоколите и гласовите отпечатъци са лични данни —
+пазят се в `data/` (извън git).
+
+## Лиценз на използвани модели
+
+Разпознаването на реч използва **bgmasr** (`monydochev/bgmasr`,
+https://huggingface.co/monydochev/bgmasr) — лиценз MIT, © авторите на bgmasr.

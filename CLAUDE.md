@@ -116,7 +116,14 @@ must be in Bulgarian.
 
 ## Stack
 
-- **Backend:** Python 3.11+, FastAPI, Celery/RQ for workers (ASR and LLM are heavy — async only).
+- **Backend:** Python 3.11+, FastAPI (`sekretar/api.py`), async workers (ASR and LLM are heavy).
+  Queue is the `jobs` table + one worker (`python -m sekretar.worker`), not Celery/RQ
+  (decided 2026-12-20): on 8 GB VRAM ASR and LLM can only run one at a time anyway, RQ
+  does not run on Windows, and Celery would add Redis just to order jobs. Steps chain
+  транскрипция → чернова → корекция → „за преглед“. Protocol versions are immutable
+  rows (чернова / корекция / редакция); only the latest can be approved, and nothing
+  changes after approval. Proofreading needs the second model loaded — Unsloth serves
+  one model at a time, so switching models between steps is still manual.
 - **DB:** PostgreSQL (meetings, transcripts, voiceprints, glossaries, protocols).
 - **Workers:** GPU node with CUDA; CPU fallback supported (bgmasr runs on CPU — slow but works).
 - **Frontend:** React + Vite; player with timeline.

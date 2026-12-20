@@ -1,0 +1,136 @@
+"""База данни (стъпка 7): заседания, транскрипти, версии на протокола, задачи.
+
+PostgreSQL в работа (``SEKRETAR_DATABASE_URL=postgresql+psycopg://...``),
+SQLite по подразбиране и в тестовете. Транскриптът и протоколът се пазят
+като JSON — схемата им е в :mod:`sekretar.transcript` и :mod:`sekretar.schema`.
+
+Протоколът е версиониран: всяка чернова, корекция и редакция е нов ред.
+Одобрената версия не се променя — протоколът е документ с правна сила.
+"""
+
+from __future__ import annotations
+
+import os
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import JSON, ForeignKey, String, Text, UniqueConstraint, create_engine
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
+
+DEFAULT_URL = "sqlite:///data/sekretar.db"
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+class Base(DeclarativeBase):
+    type_annotation_map = {dict[str, Any]: JSON, list[Any]: JSON}
+
+
+class Organization(Base):
+    """Организация (орган) с речника си. Отпечатъците са в ``data/voiceprints/<slug>.json``."""
+
+    __tablename__ = "organizations"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    slug: Mapped[str] = mapped_column(String(64), unique=True)
+    name: Mapped[str] = mapped_column(String(255))
+    glossary: Mapped[str] = mapped_column(Text, default="")
+
+    meetings: Mapped[list[Meeting]] = relationship(back_populates="organization")
+
+
+class Meeting(Base):
+    """Едно заседание: запис, дневен ред, присъствие и състояние в pipeline-а."""
+
+    __tablename__ = "meetings"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"))
+    date: Mapped[str] = mapped_column(String(10))
+    agenda: Mapped[list[Any]] = mapped_column(default=list)
+    present: Mapped[list[Any] | None] = mapped_column(default=None)
+    absent: Mapped[list[Any]] = mapped_column(default=list)
+    recording_path: Mapped[str] = mapped_column(String(1024))
+    status: Mapped[str] = mapped_column(String(32), default="качен")
+    created_at: Mapped[datetime] = mapped_column(default=_now)
+
+    organization: Mapped[Organization] = relationship(back_populates="meetings")
+    transcript: Mapped[Transcript | None] = relationship(back_populates="meeting")
+    versions: Mapped[list[ProtocolVersion]] = relationship(
+        back_populates="meeting", order_by="ProtocolVersion.version"
+    )
+    jobs: Mapped[list[Job]] = relationship(back_populates="meeting", order_by="Job.id")
+
+
+class Transcript(Base):
+    """Транскриптът на заседанието (bgmasr + речник + имена от отпечатъците)."""
+
+    __tablename__ = "transcripts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    meeting_id: Mapped[int] = mapped_column(ForeignKey("meetings.id"), unique=True)
+    data: Mapped[dict[str, Any]] = mapped_column()
+    # По едно разпознаване на изказване: клъстер, име или None, прилика, разлика.
+    identification: Mapped[list[Any]] = mapped_column(default=list)
+    created_at: Mapped[datetime] = mapped_column(default=_now)
+
+    meeting: Mapped[Meeting] = relationship(back_populates="transcript")
+
+
+class ProtocolVersion(Base):
+    """Версия на протокола: „чернова“, „корекция“ (езикова), „редакция“ (човек)."""
+
+    __tablename__ = "protocol_versions"
+    __table_args__ = (UniqueConstraint("meeting_id", "version"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    meeting_id: Mapped[int] = mapped_column(ForeignKey("meetings.id"))
+    version: Mapped[int] = mapped_column()
+    kind: Mapped[str] = mapped_column(String(32))
+    data: Mapped[dict[str, Any]] = mapped_column()
+    # Списъкът от езиковата корекция (ЗаПреглед) и предупрежденията от checks.
+    review: Mapped[list[Any]] = mapped_column(default=list)
+    warnings: Mapped[list[Any]] = mapped_column(default=list)
+    approved: Mapped[bool] = mapped_column(default=False)
+    approved_at: Mapped[datetime | None] = mapped_column(default=None)
+    created_at: Mapped[datetime] = mapped_column(default=_now)
+
+    meeting: Mapped[Meeting] = relationship(back_populates="versions")
+
+
+class Job(Base):
+    """Задача за работника: „транскрипция“, „чернова“ или „корекция“."""
+
+    __tablename__ = "jobs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    meeting_id: Mapped[int] = mapped_column(ForeignKey("meetings.id"))
+    kind: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(16), default="чака")
+    error: Mapped[str | None] = mapped_column(Text, default=None)
+    created_at: Mapped[datetime] = mapped_column(default=_now)
+    started_at: Mapped[datetime | None] = mapped_column(default=None)
+    finished_at: Mapped[datetime | None] = mapped_column(default=None)
+
+    meeting: Mapped[Meeting] = relationship(back_populates="jobs")
+
+
+def make_engine(url: str | None = None) -> Engine:
+    """Engine по ``url`` или ``SEKRETAR_DATABASE_URL``; създава таблиците."""
+    url = url or os.environ.get("SEKRETAR_DATABASE_URL", DEFAULT_URL)
+    if url.startswith("sqlite:///") and not url.startswith("sqlite:///:memory:"):
+        os.makedirs(os.path.dirname(url.removeprefix("sqlite:///")) or ".", exist_ok=True)
+    kwargs: dict[str, Any] = {}
+    if url.startswith("sqlite"):
+        # API-то и работникът са отделни процеси/нишки.
+        kwargs["connect_args"] = {"check_same_thread": False}
+    engine = create_engine(url, **kwargs)
+    Base.metadata.create_all(engine)
+    return engine
+
+
+def make_session_factory(engine: Engine) -> sessionmaker:
+    return sessionmaker(engine, expire_on_commit=False)

@@ -1,0 +1,16 @@
+# PostgreSQL за разработка: docker compose up -d
+# SEKRETAR_DATABASE_URL=postgresql+psycopg://sekretar:sekretar@localhost:5432/sekretar
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: sekretar
+      POSTGRES_PASSWORD: sekretar
+      POSTGRES_DB: sekretar
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - sekretar-db:/var/lib/postgresql/data
+
+volumes:
+  sekretar-db:
