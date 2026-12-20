@@ -63,6 +63,7 @@ class VersionSummary(BaseModel):
 class MeetingOut(BaseModel):
     id: int
     organization: str
+    organization_name: str
     date: str
     agenda: list[str]
     present: list[str] | None
@@ -85,7 +86,7 @@ def _lines(text: str | None) -> list[str]:
 
 def _meeting_out(m: db.Meeting) -> MeetingOut:
     return MeetingOut(
-        id=m.id, organization=m.organization.slug, date=m.date, agenda=m.agenda,
+        id=m.id, organization=m.organization.slug, organization_name=m.organization.name, date=m.date, agenda=m.agenda,
         present=m.present, absent=m.absent, status=m.status, created_at=m.created_at,
         jobs=[JobOut.model_validate(j, from_attributes=True) for j in m.jobs],
         versions=[VersionSummary.model_validate(v, from_attributes=True) for v in m.versions],
@@ -223,7 +224,9 @@ def create_app(
         meeting = meeting_or_404(session, meeting_id)
         if meeting.transcript is None:
             raise HTTPException(404, "Заседанието още няма транскрипт.")
-        return {"transcript": meeting.transcript.data, "identification": meeting.transcript.identification}
+        # Един вид за плейъра: „word“ вместо „w“ на bgmasr, етикети SPEAKER_XX вместо номера.
+        transcript = Transcript.model_validate(meeting.transcript.data).model_dump(mode="json")
+        return {"transcript": transcript, "identification": meeting.transcript.identification}
 
     @app.post("/meetings/{meeting_id}/draft", response_model=JobOut, status_code=202)
     def redraft(meeting_id: int, session: SessionDep) -> db.Job:

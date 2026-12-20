@@ -41,6 +41,14 @@ python -m sekretar.worker
 
 Документация на API-то: http://localhost:8000/docs
 
+Редактор за секретаря (React + Vite), с прокси към API-то на порт 8000:
+
+```sh
+cd frontend
+npm install
+npm run dev        # http://localhost:5173
+```
+
 Записите, транскриптите, протоколите и гласовите отпечатъци са лични данни —
 пазят се в `data/` (извън git).
 
