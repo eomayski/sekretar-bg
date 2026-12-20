@@ -38,13 +38,19 @@ class LlmClient(ABC):
         """Връща суровия текст на асистента."""
 
     def complete_json(
-        self, system: str, user: str, schema: type[T], max_retries: int = 2
+        self,
+        system: str,
+        user: str,
+        schema: type[T],
+        max_retries: int = 2,
+        context: dict[str, Any] | None = None,
     ) -> T:
         """Изважда структуриран отговор, валиден по ``schema``.
 
         При невалиден JSON (не се парсва или не минава валидацията) опитва
         до ``max_retries`` пъти, като изпраща грешката на модела и го моли
         за коригиран отговор. Ако всички опити са невалидни — хвърля ``LlmError``.
+        ``context`` се подава на валидаторите на схемата (pydantic ``context``).
         """
         system_prompt = system + "\n\n" + _JSON_SYSTEM_INSTRUCTION
         system_prompt += json.dumps(schema.model_json_schema(), ensure_ascii=False)
@@ -59,7 +65,7 @@ class LlmClient(ABC):
             last_answer = answer
             cleaned = _strip_json_fence(answer)
             try:
-                return schema.model_validate_json(cleaned)
+                return schema.model_validate_json(cleaned, context=context)
             except ValidationError as exc:
                 last_error = exc
                 current_user = (

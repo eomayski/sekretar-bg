@@ -36,7 +36,9 @@ def _stub_answer() -> str:
                         "гласуване": {"за": 11, "против": 1, "въздържали": 1},
                     }
                 ],
-            }
+            },
+            {"номер": 2, "заглавие": AGENDA[1], "обсъждане": "Не е обсъждано."},
+            {"номер": 3, "заглавие": AGENDA[2], "обсъждане": "Не е обсъждано."},
         ],
     ).model_dump_json()
 
@@ -308,3 +310,20 @@ def test_draft_protocol_без_присъствие_ползва_говорит�
     # SPEAKER_00 няма име, затова не е в списъка.
     assert result.присъстващи == ["Димитър Кръстев"]
     assert result.отсъстващи == []
+
+
+def test_draft_protocol_иска_нов_отговор_при_липсваща_точка() -> None:
+    """Валиден, но недовършен протокол (само т. 1) се връща на модела за поправка."""
+    непълен = Протокол.model_validate_json(_stub_answer())
+    непълен.точки = непълен.точки[:1]
+
+    class _Twice(_StubClient):
+        def chat(self, system: str, user: str) -> str:
+            self.calls.append((system, user))
+            return непълен.model_dump_json() if len(self.calls) == 1 else _stub_answer()
+
+    client = _Twice("")
+    протокол = draft_protocol(client, _transcript(), AGENDA, "Общински съвет", "2026-03-31")
+    assert [т.номер for т in протокол.точки] == [1, 2, 3]
+    assert len(client.calls) == 2
+    assert "липсват точки от дневния ред: [2, 3]" in client.calls[1][1]

@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, model_validator
 
 #: Маркер за неясно съдържание — използва се вместо измисляне на информация.
 НЕЯСНО = "не е ясно от записа"
@@ -87,4 +87,21 @@ class Протокол(BaseModel):
         дублирани = {n for n in номера if номера.count(n) > 1}
         if дублирани:
             raise ValueError(f"номера на точките трябва да са уникални, повторени: {sorted(дублирани)}")
+        return self
+
+    @model_validator(mode="after")
+    def _всички_точки(self, info: ValidationInfo) -> "Протокол":
+        """С контекст ``{"брой_точки": N}`` изисква точки 1..N от дневния ред.
+
+        Моделът понякога връща валиден, но недовършен протокол (само първите
+        точки) — тогава отговорът се смята за невалиден и се иска нов.
+        """
+        брой = (info.context or {}).get("брой_точки")
+        if брой:
+            липсващи = sorted(set(range(1, брой + 1)) - {т.номер for т in self.точки})
+            if липсващи:
+                raise ValueError(
+                    f"липсват точки от дневния ред: {липсващи} — протоколът трябва да има "
+                    "по една точка за всеки пункт, дори ако по него не е обсъждано нищо"
+                )
         return self
