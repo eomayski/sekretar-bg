@@ -325,3 +325,40 @@ def test_openai_клиент_натрупва_токени_и_скорост() -
     client.chat("с", "п")
     assert client.stats == {"входни_токени": 2000, "изходни_токени": 400, "мислене_знаци": 10,
                             "вход_т/с": 151.2, "изход_т/с": 19.9}
+
+
+def test_openai_поточен_отговор_с_напредък(monkeypatch: pytest.MonkeyPatch) -> None:
+    chunks = [{"choices": [{"delta": {"role": "assistant"}}]}] + [
+        {"choices": [{"delta": {"reasoning_content": "мисля"}}]}] * 3 + [
+        {"choices": [{"delta": {"content": "Здра"}}]},
+        {"choices": [{"delta": {"content": "вей"}, "finish_reason": "stop"}]},
+        {"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 5}},
+    ]
+    sent = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.update(json.loads(request.content))
+        body = "".join(f"data: {json.dumps(c, ensure_ascii=False)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+        return httpx.Response(200, text=body, headers={"content-type": "text/event-stream"})
+
+    # Всеки откъс е „след секунда“ — напредъкът се съобщава при всеки.
+    clock = iter(range(1, 100))
+    monkeypatch.setattr("sekretar.llm.client.time.monotonic", lambda: float(next(clock)))
+    client = OpenAICompatClient("http://x/v1", "m", http_client=_mock_client(handler))
+    progress: list[dict] = []
+    client.on_progress = progress.append
+
+    assert client.chat("s", "u") == "Здравей"
+    assert sent["stream"] is True
+    assert progress[0] == {"етап": "чете входа", "токени": 0, "мислене": 0, "скорост": None}
+    assert progress[1] == {"етап": "мисли", "токени": 1, "мислене": 1, "скорост": None}
+    assert progress[-1] == {"етап": "пише", "токени": 5, "мислене": 3, "скорост": 1.0}
+    assert client.stats["изходни_токени"] == 5 and client.stats["мислене_знаци"] == len("мисля") * 3
+
+
+def test_complete_json_съобщава_опита() -> None:
+    client = _StubClient(["не е json", _валиден_json()])
+    progress: list[dict] = []
+    client.on_progress = progress.append
+    client.complete_json("s", "u", Протокол)
+    assert [(p["опит"], p["опити"]) for p in progress] == [(1, 3), (2, 3)]

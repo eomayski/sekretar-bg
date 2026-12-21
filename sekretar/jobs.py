@@ -11,13 +11,16 @@
 
 from __future__ import annotations
 
+import json
 import os
+import time
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from sekretar import db
@@ -25,7 +28,7 @@ from sekretar.checks import check_protocol
 from sekretar.glossary import apply_glossary, parse_glossary
 from sekretar.llm import LlmClient, OpenAICompatClient, client_from_env
 from sekretar.schema import Протокол
-from sekretar.transcript import Transcript
+from sekretar.transcript import Transcript, format_transcript
 
 Handler = Callable[[Session, db.Meeting], None]
 
@@ -36,6 +39,78 @@ Handler = Callable[[Session, db.Meeting], None]
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+class _Reporter:
+    """Записва напредъка на задачата в отделна сесия — работата по нея още не е записана."""
+
+    def __init__(self, session_factory: sessionmaker, job_id: int) -> None:
+        self.session_factory = session_factory
+        self.job_id = job_id
+        self.data: dict = {}
+        self.written = 0.0
+
+    def __call__(self, fields: dict) -> None:
+        stage_changed = "етап" in fields and fields["етап"] != self.data.get("етап")
+        self.data.update(fields)
+        now = time.monotonic()
+        if not stage_changed and now - self.written < 2:
+            return
+        self.written = now
+        with self.session_factory() as session:
+            session.execute(update(db.Job).where(db.Job.id == self.job_id).values(progress=dict(self.data)))
+            session.commit()
+
+
+_reporter: ContextVar[_Reporter | None] = ContextVar("reporter", default=None)
+
+
+def report_progress(fields: dict) -> None:
+    """Напредък на текущата задача (за екрана). Извън работника не прави нищо."""
+    reporter = _reporter.get()
+    if reporter is not None:
+        reporter(fields)
+
+
+# Токени (с мисленето) на знак от входа, докато няма завършена задача за сравнение:
+# точки 5–7 — ~31 000 токена за ~50 000 знака транскрипт.
+_TOKENS_PER_CHAR = {"чернова": 0.6}
+
+
+class _Parts:
+    """Напредък на чернова на части: токените се натрупват през частите."""
+
+    def __init__(self) -> None:
+        self.done = {"токени": 0, "мислене": 0}
+        self.current = {"токени": 0, "мислене": 0}
+
+    def __call__(self, fields: dict) -> None:
+        fields = dict(fields)
+        for key in self.done:
+            if key in fields:
+                self.current[key] = fields[key]
+                fields[key] += self.done[key]
+        report_progress(fields)
+
+    def part(self, номер: int, брой: int) -> None:
+        for key in self.done:
+            self.done[key] += self.current[key]
+            self.current[key] = 0
+        report_progress({"част": номер, "части": брой})
+
+
+def _expect(session: Session, kind: str, chars: int) -> None:
+    """Очакваните токени по последната завършена задача от същия вид."""
+    done = session.scalars(
+        select(db.Job).where(db.Job.kind == kind, db.Job.status == "готова", db.Job.progress.is_not(None))
+        .order_by(db.Job.id.desc())
+    )
+    ratio = _TOKENS_PER_CHAR.get(kind)
+    for job in done:
+        if job.progress.get("токени") and job.progress.get("знаци"):
+            ratio = job.progress["токени"] / job.progress["знаци"]
+            break
+    report_progress({"знаци": chars, "очаквани": round(chars * ratio) if ratio else None})
 
 
 def enqueue(session: Session, meeting: db.Meeting, kind: str) -> db.Job:
@@ -79,6 +154,8 @@ def run_once(session_factory: sessionmaker, handlers: dict[str, Handler]) -> boo
         job = claim_next(session)
         if job is None:
             return False
+        reporter = _Reporter(session_factory, job.id)
+        token = _reporter.set(reporter)
         try:
             handlers[job.kind](session, job.meeting)
         except Exception as exc:  # всяка грешка остава в задачата за секретаря
@@ -89,7 +166,11 @@ def run_once(session_factory: sessionmaker, handlers: dict[str, Handler]) -> boo
             job.meeting.status = "грешка"
         else:
             job.status = "готова"
+        finally:
+            _reporter.reset(token)
         job.finished_at = _now()
+        if reporter.data:
+            job.progress = dict(reporter.data)
         session.commit()
     return True
 
@@ -135,6 +216,7 @@ def transcribe_meeting(session: Session, meeting: db.Meeting) -> None:
     """bgmasr → речник → имена от гласовите отпечатъци (ако има библиотека)."""
     from sekretar.transcribe import load_audio, transcribe
 
+    report_progress({"етап": "разпознава речта"})
     result = transcribe(
         meeting.recording_path,
         os.environ.get("SEKRETAR_BGMASR_DIR", "bgmasr"),
@@ -148,6 +230,7 @@ def transcribe_meeting(session: Session, meeting: db.Meeting) -> None:
     if library.exists():
         from sekretar.voiceprints import Embedder, identify, load_library, relabel
 
+        report_progress({"етап": "разпознава гласовете"})
         results = identify(Embedder(), load_audio(meeting.recording_path), result["turns"],
                            load_library(library))
         result = relabel(result, results)
@@ -181,10 +264,14 @@ def draft_meeting(
 
     transcript = transcript_of(meeting)
     glossary = glossary_terms(meeting)
+    _expect(session, ЧЕРНОВА, len(format_transcript(transcript)))
+    client = client or client_from_env()
+    parts = _Parts()
+    client.on_progress = parts
     протокол = draft_protocol(
-        client or client_from_env(), transcript, meeting.agenda, meeting.organization.name,
+        client, transcript, meeting.agenda, meeting.organization.name,
         meeting.date, glossary=glossary or None, присъстващи=meeting.present,
-        отсъстващи=meeting.absent,
+        отсъстващи=meeting.absent, on_part=parts.part,
     )
     add_version(session, meeting, ЧЕРНОВА, протокол,
                 warnings=check_protocol(протокол, transcript, glossary=glossary))
@@ -214,7 +301,10 @@ def proofread_meeting(session: Session, meeting: db.Meeting, client: LlmClient |
     if current is None:
         raise ValueError("Няма чернова за корекция.")
     glossary = glossary_terms(meeting)
-    after, review = proofread(client or _proofread_client(), Протокол.model_validate(current.data), glossary)
+    _expect(session, КОРЕКЦИЯ, len(json.dumps(current.data, ensure_ascii=False)))
+    client = client or _proofread_client()
+    client.on_progress = report_progress
+    after, review = proofread(client, Протокол.model_validate(current.data), glossary)
     add_version(session, meeting, КОРЕКЦИЯ, after, review=[r.model_dump() for r in review],
                 warnings=check_protocol(after, transcript_of(meeting), glossary=glossary))
     meeting.status = "за преглед"

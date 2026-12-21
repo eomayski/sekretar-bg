@@ -64,7 +64,14 @@ must be in Bulgarian.
      `sekretar/checks.py` flags mismatches and Latin-script words for the secretary.
    - Attendance (`присъстващи`/`отсъстващи`) is an input from the quorum check, not
      extracted by the LLM: recordings often start after the roll call.
-   - Long meetings (>~1 h): map-reduce — summarize per agenda item, then merge.
+   - Long meetings: map-reduce by **time**, not by agenda item (a 2 h 10 min meeting
+     had a one-point agenda). Above `SEKRETAR_DRAFT_MAX_CHARS` (48 000) transcript
+     characters the draft is made in parts of ~36 000 characters, cut at the longest
+     pause; each part is told which point was open at the end of the previous one.
+     Parts are merged in code (statements and decisions in order, summaries joined) —
+     no extra LLM pass that could invent things. Reason: with thinking a draft needs
+     ~0.55 output tokens per transcript character, so 94 000 characters (~36k in +
+     ~52k out) do not fit the 65 536 context.
    - Models — **decided by the eval harness (2026-12-19), not by opinion**:
      **Qwen4-35B-A3B drafts, Gemma 4 26B-A4B proofreads** (`sekretar/proofread.py`).
      On the one case with a reference protocol (САС 19.07.2023, point 2, 3 runs each):
@@ -124,6 +131,12 @@ must be in Bulgarian.
   rows (чернова / корекция / редакция); only the latest can be approved, and nothing
   changes after approval. Proofreading needs the second model loaded — Unsloth serves
   one model at a time, so switching models between steps is still manual.
+  Only one worker may run (lock file `data/worker.lock`): a second one marks the
+  first one's running job as interrupted and competes for the GPU — on 2026-12-20 a
+  stray transcription next to Qwen made reading an 18k-token draft input take 24 min.
+  Progress: LLM steps stream the response and write `jobs.progress` (stage, tokens,
+  tok/s, expected tokens = transcript chars × ratio of the last finished draft); the
+  UI shows a bar with an estimate. bgmasr gives no progress — only the stage.
 - **DB:** PostgreSQL (meetings, transcripts, voiceprints, glossaries, protocols).
 - **Workers:** GPU node with CUDA; CPU fallback supported (bgmasr runs on CPU — slow but works).
 - **Frontend:** React + Vite; player with timeline.

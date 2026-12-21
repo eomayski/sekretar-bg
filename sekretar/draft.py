@@ -5,6 +5,12 @@
 Изход: обект :class:`~sekretar.schema.Протокол`, който секретарят проверява
 и одобрява ръчно.
 
+Дълги заседания (транскрипт над ``SEKRETAR_DRAFT_MAX_CHARS`` знака) се правят
+на части по време: всяка част дава точките с казаното в нея, после частите се
+сливат в код — изказванията и решенията подред, обобщенията едно след друго.
+С мисленето една чернова иска ~0,55 токена изход на знак от транскрипта, така
+че 94 000 знака (2 ч 10 мин) не се побират в контекста от 65 536 токена.
+
 Присъствието не се извлича от записа: той често започва след проверката на
 кворума и споменава хора, които не са присъствали. Затова „присъстващи“ и
 „отсъстващи“ се вземат от входа (или от имената на говорителите), а не от LLM.
@@ -14,15 +20,27 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 from sekretar.checks import check_protocol
 from sekretar.glossary import load_glossary
 from sekretar.llm import LlmClient, LlmError, client_from_env
 from sekretar.numbers import normalize_numbers
-from sekretar.schema import Протокол
-from sekretar.transcript import Transcript, format_transcript, load_transcript
+from sekretar.schema import Протокол, Точка
+from sekretar.transcript import Transcript, format_timestamp, format_transcript, load_transcript
+
+# Точки 5–7 (46 000 знака) минаха наведнъж: ~18 000 токена вход + ~26 000 изход.
+MAX_CHARS_DEFAULT = 48_000
+# Част: около 3/4 от лимита, за да има място, ако моделът мисли повече.
+_PART_FILL = 0.75
+# Границата между частите се търси в ±15% от целта — при най-дългата пауза.
+_BOUNDARY_WINDOW = 0.15
+
+НЕ_Е_ОБСЪЖДАНО_В_ЧАСТТА = "Не е обсъждано в тази част."
 
 SYSTEM_PROMPT: str = """Ти си опитен секретар на колективен орган (общински съвет, управителен съвет, комисия). По автоматичен транскрипт на заседание съставяш ЧЕРНОВА на протокол, която след това се проверява и одобрява от човек.
 
@@ -76,6 +94,85 @@ def build_user_prompt(
     return "\n\n".join(секции)
 
 
+def part_prompt(номер: int, брой: int, part: Transcript, previous: Точка | None) -> str:
+    """Секция ЧАСТ: коя част е и коя точка е била обсъждана в края на предишната."""
+    start = format_timestamp(part.turns[0].start)
+    end = format_timestamp(part.turns[-1].end)
+    lines = [
+        f"ЧАСТ: Това е част {номер} от {брой} на заседанието — от {start} до {end}. "
+        "Останалите части се обработват отделно и после се сливат.",
+        "- Включи всички точки от дневния ред, но попълвай само казаното в тази част.",
+        f"- За точка, която не е обсъждана в тази част, „обсъждане“ е точно „{НЕ_Е_ОБСЪЖДАНО_В_ЧАСТТА}“, "
+        "а „изказвания“ и „решения“ са празни.",
+    ]
+    if previous is not None:
+        lines.append(
+            f"- В края на предишната част се обсъждаше точка {previous.номер} „{previous.заглавие}“. "
+            "Началото на тази част принадлежи на нея, докато председателят не обяви следваща точка."
+        )
+    return "\n".join(lines)
+
+
+def split_transcript(
+    transcript: Transcript, max_chars: int, speaker_names: dict[str, str] | None = None
+) -> list[Transcript]:
+    """Части по време, всяка под ~3/4 от ``max_chars`` знака; реже се между изказвания."""
+    sizes = [len(format_transcript(Transcript(turns=[t]), speaker_names)) + 1 for t in transcript.turns]
+    total = sum(sizes)
+    if total <= max_chars or len(transcript.turns) < 2:
+        return [transcript]
+    count = math.ceil(total / (max_chars * _PART_FILL))
+    cumulative = [0]
+    for size in sizes:
+        cumulative.append(cumulative[-1] + size)
+    turns = transcript.turns
+    cuts: list[int] = []
+    window = total / count * _BOUNDARY_WINDOW
+    for i in range(1, count):
+        target = total * i / count
+        low = cuts[-1] + 1 if cuts else 1
+        if low >= len(turns):
+            break
+        candidates = [k for k in range(low, len(turns)) if abs(cumulative[k] - target) <= window]
+        if not candidates:
+            candidates = [min(range(low, len(turns)), key=lambda k: abs(cumulative[k] - target))]
+        cuts.append(max(candidates, key=lambda k: turns[k].start - turns[k - 1].end))
+    bounds = [0, *cuts, len(turns)]
+    return [Transcript(turns=turns[a:b]) for a, b in zip(bounds, bounds[1:]) if a < b]
+
+
+def _не_е_обсъждано(точка: Точка) -> bool:
+    return (
+        not точка.изказвания
+        and not точка.решения
+        and точка.обсъждане.strip().lower().startswith("не е обсъждано в тази част")
+    )
+
+
+def last_discussed(протокол: Протокол) -> Точка | None:
+    """Точката с най-голям номер, по която в частта има нещо казано."""
+    discussed = [т for т in протокол.точки if not _не_е_обсъждано(т)]
+    return max(discussed, key=lambda т: т.номер) if discussed else None
+
+
+def merge_parts(parts: list[Протокол]) -> Протокол:
+    """Слива частите по номер на точка: изказванията и решенията подред, обобщенията едно след друго."""
+    merged = parts[0].model_copy(deep=True)
+    точки: list[Точка] = []
+    for номер in sorted({т.номер for p in parts for т in p.точки}):
+        same = [т for p in parts for т in p.точки if т.номер == номер]
+        discussed = [т for т in same if not _не_е_обсъждано(т)]
+        точки.append(Точка(
+            номер=номер,
+            заглавие=next((т.заглавие for т in same if т.заглавие.strip()), ""),
+            обсъждане="\n\n".join(т.обсъждане for т in discussed) or "Не е обсъждано.",
+            изказвания=[и for т in discussed for и in т.изказвания],
+            решения=[р for т in discussed for р in т.решения],
+        ))
+    merged.точки = точки
+    return merged
+
+
 def draft_protocol(
     client: LlmClient,
     transcript: Transcript,
@@ -86,11 +183,16 @@ def draft_protocol(
     glossary: list[str] | None = None,
     присъстващи: list[str] | None = None,
     отсъстващи: list[str] | None = None,
+    max_chars: int | None = None,
+    on_part: Callable[[int, int], None] | None = None,
 ) -> Протокол:
     """Съставя чернова на протокол чрез ``client``.
 
     „присъстващи“ и „отсъстващи“ в резултата са винаги тези от входа. Без
     ``присъстващи`` се ползват имената на говорителите от транскрипта.
+
+    Дълъг транскрипт се прави на части (вж. :func:`split_transcript`);
+    ``on_part(номер, брой)`` се вика преди всяка част.
 
     Хвърля ``ValueError``, ако дневният ред е празен или транскриптът не съдържа
     нито едно изказване — в такъв случай няма какво да се протоколира.
@@ -100,15 +202,26 @@ def draft_protocol(
     if not transcript.turns:
         raise ValueError("Транскриптът не съдържа изказвания — не може да се състави протокол.")
 
-    transcript_text = normalize_numbers(format_transcript(transcript, speaker_names))
     if присъстващи is None:
         присъстващи = speakers_in_order(transcript, speaker_names)
-    user_prompt = build_user_prompt(
-        transcript_text, agenda, орган, дата, glossary, присъстващи, отсъстващи
-    )
-    протокол = client.complete_json(
-        SYSTEM_PROMPT, user_prompt, Протокол, context={"брой_точки": len(agenda)}
-    )
+    if max_chars is None:
+        max_chars = int(os.environ.get("SEKRETAR_DRAFT_MAX_CHARS", MAX_CHARS_DEFAULT))
+    parts = split_transcript(transcript, max_chars, speaker_names)
+    results: list[Протокол] = []
+    for номер, part in enumerate(parts, start=1):
+        if on_part is not None:
+            on_part(номер, len(parts))
+        transcript_text = normalize_numbers(format_transcript(part, speaker_names))
+        user_prompt = build_user_prompt(
+            transcript_text, agenda, орган, дата, glossary, присъстващи, отсъстващи
+        )
+        if len(parts) > 1:
+            previous = last_discussed(results[-1]) if results else None
+            user_prompt += "\n\n" + part_prompt(номер, len(parts), part, previous)
+        results.append(client.complete_json(
+            SYSTEM_PROMPT, user_prompt, Протокол, context={"брой_точки": len(agenda)}
+        ))
+    протокол = merge_parts(results) if len(results) > 1 else results[0]
     протокол.присъстващи = list(присъстващи)
     протокол.отсъстващи = list(отсъстващи or [])
     return протокол

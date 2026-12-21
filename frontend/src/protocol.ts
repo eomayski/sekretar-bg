@@ -4,6 +4,9 @@ import type { Протокол } from './api'
 /** Етикет на неразпознат глас от diarization (`SPEAKER_08`). */
 export const isUnknownVoice = (speaker: string) => /^SPEAKER_\d+$/.test(speaker)
 
+/** id на изказване в редактора — за прехвърляне от транскрипта. */
+export const statementId = (номер: number, i: number) => `изказване-${номер}-${i}`
+
 /** Чете или записва текстово поле по id от корекцията (sekretar/proofread.py: _texts). */
 export function textField(p: Протокол, id: string, value?: string): string | null {
   const m = id.match(/^т(\d+)\.(обсъждане|решение|предложение|изказване)(\d+)?$/)

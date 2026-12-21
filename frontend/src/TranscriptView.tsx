@@ -1,37 +1,10 @@
-import { memo, useEffect, useMemo, useRef } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import type { Transcript, Turn, Word } from './api'
 import { isUnknownVoice } from './protocol'
 import { formatTime } from './time'
+import { isLowConf, lastStarted, turnRanges } from './transcriptEdit'
 
-// Под тази увереност думата е подчертана — вероятно е разпозната грешно.
-const LOW_CONF = 0.5
 const PAUSE_S = 1.2
-
-/** Думите на всяко изказване (bgmasr ги дава в общ списък с времена). */
-function wordsByTurn(transcript: Transcript): Word[][] {
-  const result: Word[][] = transcript.turns.map(() => [])
-  let t = 0
-  for (const word of transcript.words) {
-    while (t < transcript.turns.length - 1 && word.start >= transcript.turns[t + 1].start) t++
-    result[t].push(word)
-  }
-  return result
-}
-
-/** Индексът на последния елемент с ``start <= time`` (или -1). */
-function lastStarted(items: { start: number }[], time: number): number {
-  let lo = 0
-  let hi = items.length - 1
-  let found = -1
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1
-    if (items[mid].start <= time) {
-      found = mid
-      lo = mid + 1
-    } else hi = mid - 1
-  }
-  return found
-}
 
 /**
  * Абзаци в едно изказване: bgmasr слива минути реч на един говорител в едно
@@ -53,18 +26,62 @@ function paragraphs(words: Word[]): Array<[number, number]> {
   return result
 }
 
+/** Редактираният абзац: думите [from, to) на изказване ``turn``. */
+interface Editing {
+  turn: number
+  from: number
+  to: number
+}
+
+export type EditWords = (turn: number, from: number, to: number, text: string) => void
+
+function ParagraphEditor({ text, onDone, onCancel }: { text: string; onDone: (t: string) => void; onCancel: () => void }) {
+  const [value, setValue] = useState(text)
+  return (
+    <div className="para-edit">
+      <textarea
+        autoFocus
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') onCancel()
+          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) onDone(value)
+        }}
+      />
+      <div className="para-edit-actions">
+        <button className="primary" onClick={() => onDone(value)}>Готово</button>
+        <button onClick={onCancel}>Отказ</button>
+        <span className="muted small">Ctrl+Enter · Esc. Времената на думите се запазват.</span>
+      </div>
+    </div>
+  )
+}
+
 interface TurnProps {
+  index: number
   turn: Turn
   words: Word[]
-  name: string
+  offset: number
   activeWord: number
+  focusWord: number
   active: boolean
+  editing: Editing | null
+  readOnly: boolean
   onSeek: (seconds: number) => void
+  onStartEdit: (e: Editing | null) => void
+  onEdit: EditWords
 }
 
 // memo: при всяко опресняване на часа се прерисува само текущото изказване.
-const TurnView = memo(function TurnView({ turn, words, name, activeWord, active, onSeek }: TurnProps) {
-  const unknown = isUnknownVoice(name)
+const TurnView = memo(function TurnView(props: TurnProps) {
+  const { index, turn, words, offset, activeWord, focusWord, active, editing, readOnly, onSeek, onStartEdit, onEdit } = props
+  const unknown = isUnknownVoice(turn.speaker)
+  const finish = (from: number, to: number) => (text: string) => {
+    onEdit(index, from, to, text)
+    onStartEdit(null)
+  }
+  const edit = (from: number, to: number) => !readOnly && onStartEdit({ turn: index, from, to })
+
   return (
     <div className={`turn${active ? ' active' : ''}`} data-start={turn.start}>
       <div className="turn-head">
@@ -72,40 +89,66 @@ const TurnView = memo(function TurnView({ turn, words, name, activeWord, active,
           {formatTime(turn.start)}
         </button>
         <span className={`speaker${unknown ? ' unknown' : ''}`} title={unknown ? 'Неразпознат глас' : undefined}>
-          {name}
+          {turn.speaker}
         </span>
       </div>
       {words.length === 0 ? (
-        <p className="turn-text">{turn.text}</p>
-      ) : (
-        paragraphs(words).map(([from, to], pi) => (
-          <p key={from} className="turn-text">
-            {pi > 0 && (
-              <button className="time para" onClick={() => onSeek(words[from].start)} title="Пусни оттук">
-                {formatTime(words[from].start)}
-              </button>
-            )}
-            {words.slice(from, to).map((w, j) => {
-              const i = from + j
-              const classes = ['w']
-              if (i === activeWord) classes.push('now')
-              if (w.conf !== null && w.conf < LOW_CONF) classes.push('low')
-              if (w.orig) classes.push('fixed')
-              const title = [
-                formatTime(w.start),
-                w.conf !== null ? `увереност ${Math.round(w.conf * 100)}%` : null,
-                w.orig ? `автоматично поправено от „${w.orig}“` : null,
-              ]
-                .filter(Boolean)
-                .join(' · ')
-              return (
-                <span key={i} className={classes.join(' ')} title={title} onClick={() => onSeek(w.start)}>
-                  {w.word}{' '}
-                </span>
-              )
-            })}
+        editing ? (
+          <ParagraphEditor text={turn.text} onDone={finish(0, 0)} onCancel={() => onStartEdit(null)} />
+        ) : (
+          <p className="turn-text" onDoubleClick={() => edit(0, 0)}>
+            {turn.text}
+            {!readOnly && <button className="edit-para" onClick={() => edit(0, 0)} title="Поправи текста">✎</button>}
           </p>
-        ))
+        )
+      ) : (
+        paragraphs(words).map(([from, to], pi) =>
+          editing && editing.from === from ? (
+            <ParagraphEditor
+              key={from}
+              text={words.slice(from, to).map((w) => w.word).join(' ')}
+              onDone={finish(from, to)}
+              onCancel={() => onStartEdit(null)}
+            />
+          ) : (
+            <p key={from} className="turn-text">
+              {pi > 0 && (
+                <button className="time para" onClick={() => onSeek(words[from].start)} title="Пусни оттук">
+                  {formatTime(words[from].start)}
+                </button>
+              )}
+              {words.slice(from, to).map((w, j) => {
+                const i = from + j
+                const classes = ['w']
+                if (i === activeWord) classes.push('now')
+                if (i === focusWord) classes.push('focus')
+                if (isLowConf(w)) classes.push('low')
+                if (w.orig) classes.push('fixed')
+                const title = [
+                  formatTime(w.start),
+                  w.conf !== null ? `увереност ${Math.round(w.conf * 100)}%` : null,
+                  w.orig ? `автоматично поправено от „${w.orig}“` : null,
+                  readOnly ? null : 'двоен клик — поправка',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+                return (
+                  <span
+                    key={i}
+                    className={classes.join(' ')}
+                    data-w={offset + i}
+                    title={title}
+                    onClick={() => onSeek(w.start)}
+                    onDoubleClick={() => edit(from, to)}
+                  >
+                    {w.word}{' '}
+                  </span>
+                )
+              })}
+              {!readOnly && <button className="edit-para" onClick={() => edit(from, to)} title="Поправи абзаца">✎</button>}
+            </p>
+          ),
+        )
       )}
     </div>
   )
@@ -115,40 +158,88 @@ interface Props {
   transcript: Transcript
   currentTime: number
   follow: boolean
-  speakerNames: Record<string, string>
+  focusWord: number | null
+  readOnly: boolean
   onSeek: (seconds: number) => void
+  onEdit: EditWords
+  /** Секретарят е маркирал текст — часът на началото му. */
+  onSelectTime: (seconds: number) => void
 }
 
-export function TranscriptView({ transcript, currentTime, follow, speakerNames, onSeek }: Props) {
-  const words = useMemo(() => wordsByTurn(transcript), [transcript])
+export function TranscriptView({ transcript, currentTime, follow, focusWord, readOnly, onSeek, onEdit, onSelectTime }: Props) {
+  const ranges = useMemo(() => turnRanges(transcript), [transcript])
+  const words = useMemo(() => ranges.map(([s, e]) => transcript.words.slice(s, e)), [ranges, transcript])
+  const [editing, setEditing] = useState<Editing | null>(null)
   const activeTurn = lastStarted(transcript.turns, currentTime)
   const activeWord = activeTurn >= 0 ? lastStarted(words[activeTurn], currentTime) : -1
   const container = useRef<HTMLDivElement>(null)
 
+  // Следване на записа: текущата дума се държи във видимата част.
   useEffect(() => {
-    if (!follow || activeTurn < 0 || !container.current) return
-    const element = container.current.querySelectorAll('.turn')[activeTurn] as HTMLElement | undefined
+    if (!follow || editing || !container.current) return
+    const element = container.current.querySelector('.w.now') ?? container.current.querySelectorAll('.turn')[activeTurn]
     if (!element) return
     const box = container.current.getBoundingClientRect()
     const r = element.getBoundingClientRect()
-    if (r.top < box.top || r.top > box.bottom - 80) {
-      container.current.scrollTop += r.top - box.top - 40
+    if (r.top < box.top || r.bottom > box.bottom - 40) {
+      container.current.scrollTop += r.top - box.top - 60
     }
-  }, [activeTurn, follow])
+  }, [activeTurn, activeWord, follow, editing])
+
+  // Навигация към несигурна дума — в средата на екрана.
+  useEffect(() => {
+    if (focusWord === null) return
+    container.current?.querySelector(`[data-w="${focusWord}"]`)?.scrollIntoView({ block: 'center' })
+  }, [focusWord])
+
+  // Натискане върху вече маркиран текст браузърът тълкува като влачене на текста
+  // и ново маркиране не започва — затова старото се маха още при натискането.
+  const onMouseDown = (e: React.MouseEvent) => {
+    if (e.button !== 0 || e.detail > 1) return
+    const selection = window.getSelection()
+    if (selection && !selection.isCollapsed && container.current?.contains(selection.anchorNode)) {
+      selection.removeAllRanges()
+    }
+  }
+
+  const onMouseUp = (e: React.MouseEvent) => {
+    if (e.detail > 1) return // двоен клик отваря поправка
+    const selection = window.getSelection()
+    if (!selection || selection.isCollapsed || !container.current?.contains(selection.anchorNode)) return
+    const node = selection.anchorNode
+    const element = node instanceof Element ? node : node?.parentElement
+    const word = element?.closest('[data-w]')
+    if (word) {
+      onSelectTime(transcript.words[Number(word.getAttribute('data-w'))].start)
+      return
+    }
+    const turn = element?.closest('.turn')
+    if (turn) onSelectTime(Number(turn.getAttribute('data-start')))
+  }
 
   return (
-    <div className="transcript" ref={container}>
-      {transcript.turns.map((turn, i) => (
-        <TurnView
-          key={i}
-          turn={turn}
-          words={words[i]}
-          name={speakerNames[turn.speaker] ?? turn.speaker}
-          activeWord={i === activeTurn ? activeWord : -1}
-          active={i === activeTurn}
-          onSeek={onSeek}
-        />
-      ))}
+    <div className="transcript" ref={container} onMouseDown={onMouseDown} onMouseUp={onMouseUp}>
+      {transcript.turns.map((turn, i) => {
+        const [offset] = ranges[i]
+        const focus = focusWord !== null && focusWord >= offset && focusWord < ranges[i][1] ? focusWord - offset : -1
+        return (
+          <TurnView
+            key={i}
+            index={i}
+            turn={turn}
+            words={words[i]}
+            offset={offset}
+            activeWord={i === activeTurn ? activeWord : -1}
+            focusWord={focus}
+            active={i === activeTurn}
+            editing={editing?.turn === i ? editing : null}
+            readOnly={readOnly}
+            onSeek={onSeek}
+            onStartEdit={setEditing}
+            onEdit={onEdit}
+          />
+        )
+      })}
     </div>
   )
 }

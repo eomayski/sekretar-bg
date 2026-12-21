@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  activeJob,
   api,
   isBusy,
   recordingUrl,
+  transcriptDownloadUrl,
   type Meeting,
   type Transcript,
   type Version,
@@ -10,10 +12,13 @@ import {
   type ЗаПреглед,
 } from './api'
 import { ProtocolEditor, type Update } from './ProtocolEditor'
-import { isUnknownVoice, textField } from './protocol'
+import { JobProgress } from './JobProgress'
+import { isUnknownVoice, statementId, textField } from './protocol'
 import { ReviewPanel } from './ReviewPanel'
 import { StatusBadge } from './StatusBadge'
-import { TranscriptView } from './TranscriptView'
+import { formatTime, parseTime } from './time'
+import { confirmWord, editWords, lastStarted, needsCheck, renameSpeaker } from './transcriptEdit'
+import { TranscriptView, type EditWords } from './TranscriptView'
 
 const KIND_LABEL: Record<string, string> = { чернова: 'чернова', корекция: 'след корекция', редакция: 'редакция' }
 
@@ -31,8 +36,10 @@ export function MeetingPage({ id }: { id: number }) {
   const [follow, setFollow] = useState(true)
   const [audioOnly, setAudioOnly] = useState(false)
   const [speakerNames, setSpeakerNames] = useState<Record<string, string>>({})
-  // Имената, които секретарят е потвърдил — показват се и в транскрипта.
-  const [voiceNames, setVoiceNames] = useState<Record<string, string>>({})
+  const [transcriptDirty, setTranscriptDirty] = useState(false)
+  // Думата, до която е стигнала навигацията по несигурни думи.
+  const [focusWord, setFocusWord] = useState<number | null>(null)
+  const [checkFixed, setCheckFixed] = useState(false)
   const media = useRef<HTMLVideoElement>(null)
 
   const fail = (e: unknown) => setError((e as Error).message)
@@ -76,12 +83,13 @@ export function MeetingPage({ id }: { id: number }) {
   }, [busy, id, meeting, dirty, transcript, showVersion])
 
   // Предупреждение при затваряне с незапазени промени.
+  const unsaved = dirty || transcriptDirty
   useEffect(() => {
-    if (!dirty) return
+    if (!unsaved) return
     const onLeave = (e: BeforeUnloadEvent) => e.preventDefault()
     window.addEventListener('beforeunload', onLeave)
     return () => window.removeEventListener('beforeunload', onLeave)
-  }, [dirty])
+  }, [unsaved])
 
   const seek = useCallback((seconds: number) => {
     const el = media.current
@@ -129,24 +137,129 @@ export function MeetingPage({ id }: { id: number }) {
     return map
   }, [version])
 
+  const changeTranscript = useCallback((change: (t: Transcript) => Transcript) => {
+    setTranscript((prev) => (prev ? change(prev) : prev))
+    setTranscriptDirty(true)
+  }, [])
+
+  const editTranscript: EditWords = useCallback(
+    (turn, from, to, text) => changeTranscript((t) => editWords(t, turn, from, to, text)),
+    [changeTranscript],
+  )
+
   const renameVoice = (label: string) => {
     const name = speakerNames[label]?.trim()
     if (!name) return
-    setVoiceNames({ ...voiceNames, [label]: name })
-    update((p) => p.точки.forEach((т) => т.изказвания.forEach((и) => { if (и.говорител === label) и.говорител = name })))
+    changeTranscript((t) => renameSpeaker(t, label, name))
+    if (draft) update((p) => p.точки.forEach((т) => т.изказвания.forEach((и) => { if (и.говорител === label) и.говорител = name })))
   }
 
+  // Изказванията на всеки неразпознат глас — в транскрипта и в протокола.
+  const voiceTurns = useMemo(() => {
+    const map = new Map<string, number[]>()
+    transcript?.turns.forEach((t) => isUnknownVoice(t.speaker) && map.set(t.speaker, [...(map.get(t.speaker) ?? []), t.start]))
+    return map
+  }, [transcript])
+  const voiceStatements = useMemo(() => {
+    const map = new Map<string, Statement[]>()
+    draft?.точки.forEach((т) =>
+      т.изказвания.forEach((и, i) => {
+        if (isUnknownVoice(и.говорител)) map.set(и.говорител, [...(map.get(и.говорител) ?? []), { номер: т.номер, i, час: и.час }])
+      }),
+    )
+    return map
+  }, [draft])
+
+  const goToStatement = (номер: number, i: number) => {
+    setTab('protocol')
+    setTimeout(() => {
+      const element = document.getElementById(statementId(номер, i))
+      if (!element) return
+      // Само дясната колона — scrollIntoView мести и цялата страница.
+      const pane = element.closest('.right')
+      if (pane) {
+        const r = element.getBoundingClientRect()
+        const box = pane.getBoundingClientRect()
+        pane.scrollTo({ top: pane.scrollTop + r.top - box.top - (box.height - r.height) / 2, behavior: 'smooth' })
+      } else {
+        element.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      }
+      document.querySelectorAll('.statement.flash').forEach((e) => e.classList.remove('flash'))
+      void element.offsetWidth // анимацията тръгва отначало
+      element.classList.add('flash')
+    }, 50)
+  }
+
+  // Маркиран текст вляво → изказването в протокола, което покрива този момент.
+  const selectTime = (seconds: number) => {
+    if (!draft) return
+    const timed = draft.точки.flatMap((т) =>
+      т.изказвания.map((и, i) => ({ номер: т.номер, i, at: parseTime(и.час) })),
+    ).filter((s): s is { номер: number; i: number; at: number } => s.at !== null)
+    if (!timed.length) return
+    const before = timed.filter((s) => s.at <= seconds + 1)
+    const target = before.length
+      ? before.reduce((a, b) => (b.at >= a.at ? b : a))
+      : timed.reduce((a, b) => (b.at < a.at ? b : a))
+    goToStatement(target.номер, target.i)
+  }
+
+  // Несигурни думи: напред/назад от последната посетена (или от текущия момент).
+  const toCheck = useMemo(
+    () => (transcript ? transcript.words.flatMap((w, i) => (needsCheck(w, checkFixed) ? [i] : [])) : []),
+    [transcript, checkFixed],
+  )
+  const checkPosition = focusWord === null ? -1 : toCheck.indexOf(focusWord)
+  const goToWord = (index: number) => {
+    if (!transcript) return
+    setFocusWord(index)
+    seek(Math.max(0, transcript.words[index].start - 1))
+  }
+  const stepWord = (direction: 1 | -1) => {
+    if (!transcript || !toCheck.length) return
+    const from = focusWord ?? lastStarted(transcript.words, currentTime)
+    const target = direction > 0 ? toCheck.find((i) => i > from) : toCheck.findLast((i) => i < from)
+    if (target !== undefined) goToWord(target)
+  }
+  const confirmFocused = () => {
+    if (focusWord === null || checkPosition < 0) return
+    changeTranscript((t) => confirmWord(t, focusWord))
+    const next = toCheck[checkPosition + 1]
+    if (next !== undefined) goToWord(next)
+  }
+  // F8 / Shift+F8 — следваща / предишна дума за проверка.
+  const stepRef = useRef(stepWord)
+  useEffect(() => {
+    stepRef.current = stepWord
+  })
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'F8') return
+      e.preventDefault()
+      stepRef.current(e.shiftKey ? -1 : 1)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
   const save = async () => {
-    if (!meeting || !draft) return
+    if (!meeting) return
     setSaving(true)
     setError(null)
     try {
-      const saved = await api.saveProtocol(meeting.id, draft)
-      const m = await api.meeting(meeting.id)
-      setMeeting(m)
-      setVersion(saved)
-      setDraft(structuredClone(saved.protocol))
-      setDirty(false)
+      // Първо транскриптът — проверките на протокола се правят срещу него.
+      if (transcriptDirty && transcript) {
+        const saved = await api.saveTranscript(meeting.id, transcript)
+        setTranscript(saved.transcript)
+        setTranscriptDirty(false)
+      }
+      if (dirty && draft) {
+        const saved = await api.saveProtocol(meeting.id, draft)
+        setVersion(saved)
+        setDraft(structuredClone(saved.protocol))
+        setDirty(false)
+      }
+      setMeeting(await api.meeting(meeting.id))
     } catch (e) {
       fail(e)
     } finally {
@@ -156,7 +269,7 @@ export function MeetingPage({ id }: { id: number }) {
 
   const approve = async () => {
     if (!meeting || !version) return
-    if (dirty) {
+    if (unsaved) {
       setError('Първо запазете промените — одобрява се запазена версия.')
       return
     }
@@ -194,6 +307,7 @@ export function MeetingPage({ id }: { id: number }) {
     return <main className="page">{error ? <p className="error">{error}</p> : <p className="muted">Зареждане…</p>}</main>
   }
 
+  const job = activeJob(meeting)
   const failedJob = [...meeting.jobs].reverse().find((j) => j.status === 'грешка')
 
   return (
@@ -215,15 +329,17 @@ export function MeetingPage({ id }: { id: number }) {
             ))}
           </select>
         )}
-        {!approved && draft && (
+        {!approved && (draft || transcript) && (
           <>
-            <button onClick={redraft} disabled={busy}>Нова чернова</button>
-            <button className="primary" onClick={save} disabled={!dirty || saving}>
-              {saving ? 'Запазване…' : dirty ? 'Запази' : 'Запазено'}
+            {transcript && <button onClick={redraft} disabled={busy}>Нова чернова</button>}
+            <button className="primary" onClick={save} disabled={!unsaved || saving}>
+              {saving ? 'Запазване…' : unsaved ? 'Запази' : 'Запазено'}
             </button>
-            <button className="approve" onClick={approve} disabled={dirty || busy || version?.version !== latest}>
-              Одобри
-            </button>
+            {draft && (
+              <button className="approve" onClick={approve} disabled={unsaved || busy || version?.version !== latest}>
+                Одобри
+              </button>
+            )}
           </>
         )}
       </div>
@@ -258,13 +374,60 @@ export function MeetingPage({ id }: { id: number }) {
               <span className="w low">несигурна дума</span> <span className="w fixed">поправена автоматично</span>
             </span>
           </div>
+          {transcript && (
+            <div className="transcript-tools">
+              <span className="word-nav">
+                <button onClick={() => stepWord(-1)} disabled={!toCheck.length} title="Предишна дума за проверка (Shift+F8)">
+                  ◀
+                </button>
+                <span className="muted">
+                  {toCheck.length === 0
+                    ? 'няма думи за проверка'
+                    : checkPosition >= 0
+                      ? `дума ${checkPosition + 1} от ${toCheck.length} за проверка`
+                      : `${toCheck.length} думи за проверка`}
+                </span>
+                <button onClick={() => stepWord(1)} disabled={!toCheck.length} title="Следваща дума за проверка (F8)">
+                  ▶
+                </button>
+                {!readOnly && checkPosition >= 0 && (
+                  <button onClick={confirmFocused} title="Думата е вярна — махни отметката и иди на следващата">
+                    ✓ вярна
+                  </button>
+                )}
+                <label className="check muted" title="Думи, сменени от езиковия модел — повечето са верни">
+                  <input type="checkbox" checked={checkFixed} onChange={(e) => setCheckFixed(e.target.checked)} />
+                  и поправените
+                </label>
+              </span>
+              <span className="downloads">
+                Изтегли:
+                {(['docx', 'txt', 'srt'] as const).map((format) => (
+                  <a
+                    key={format}
+                    href={transcriptDownloadUrl(meeting.id, format)}
+                    onClick={(e) => {
+                      if (!transcriptDirty) return
+                      e.preventDefault()
+                      setError('Първо запазете поправките — изтегля се запазеният транскрипт.')
+                    }}
+                  >
+                    {format.toUpperCase()}
+                  </a>
+                ))}
+              </span>
+            </div>
+          )}
           {transcript ? (
             <TranscriptView
               transcript={transcript}
               currentTime={currentTime}
               follow={follow}
-              speakerNames={voiceNames}
+              focusWord={focusWord}
+              readOnly={readOnly}
               onSeek={seek}
+              onEdit={editTranscript}
+              onSelectTime={selectTime}
             />
           ) : (
             <p className="muted">Транскриптът още не е готов.</p>
@@ -272,10 +435,13 @@ export function MeetingPage({ id }: { id: number }) {
         </aside>
 
         <section className="right">
+          {job && (
+            <div className="card">
+              <JobProgress job={job} />
+            </div>
+          )}
           {!draft ? (
-            <p className="muted">
-              {busy ? 'Черновата се съставя — това отнема около 15–20 минути за час запис.' : 'Още няма чернова.'}
-            </p>
+            !job && <p className="muted">Още няма чернова.</p>
           ) : (
             <>
               {unknownVoices.length > 0 && !readOnly && (
@@ -284,20 +450,29 @@ export function MeetingPage({ id }: { id: number }) {
                     <h2>Неразпознати гласове ({unknownVoices.length})</h2>
                   </summary>
                   <p className="muted small">
-                    Чуйте гласа в транскрипта и посочете кой е — името се сменя във всички изказвания.
+                    Чуйте гласа (щракнете час) и посочете кой е — името се сменя навсякъде в транскрипта и
+                    протокола.
                   </p>
                   {unknownVoices.map((label) => (
-                    <div key={label} className="voice-row">
-                      <span className="speaker unknown">{label}</span>
-                      <input
-                        list="names"
-                        placeholder="име"
-                        value={speakerNames[label] ?? ''}
-                        onChange={(e) => setSpeakerNames({ ...speakerNames, [label]: e.target.value })}
+                    <div key={label} className="voice">
+                      <div className="voice-row">
+                        <span className="speaker unknown">{label}</span>
+                        <input
+                          list="names"
+                          placeholder="име"
+                          value={speakerNames[label] ?? ''}
+                          onChange={(e) => setSpeakerNames({ ...speakerNames, [label]: e.target.value })}
+                        />
+                        <button onClick={() => renameVoice(label)} disabled={!speakerNames[label]?.trim()}>
+                          Смени навсякъде
+                        </button>
+                      </div>
+                      <VoiceLinks
+                        turns={voiceTurns.get(label) ?? []}
+                        statements={voiceStatements.get(label) ?? []}
+                        onSeek={seek}
+                        onStatement={goToStatement}
                       />
-                      <button onClick={() => renameVoice(label)} disabled={!speakerNames[label]?.trim()}>
-                        Смени навсякъде
-                      </button>
                     </div>
                   ))}
                 </details>
@@ -335,5 +510,55 @@ export function MeetingPage({ id }: { id: number }) {
         </section>
       </div>
     </main>
+  )
+}
+
+interface Statement {
+  номер: number
+  i: number
+  час: string
+}
+
+const SHOWN = 12
+
+interface VoiceLinksProps {
+  turns: number[]
+  statements: Statement[]
+  onSeek: (seconds: number) => void
+  onStatement: (номер: number, i: number) => void
+}
+
+/** Връзки към изказванията на един неразпознат глас. */
+function VoiceLinks({ turns, statements, onSeek, onStatement }: VoiceLinksProps) {
+  const [all, setAll] = useState(false)
+  const shown = all ? turns : turns.slice(0, SHOWN)
+  return (
+    <div className="voice-links small">
+      {statements.length > 0 && (
+        <div>
+          <span className="muted">В протокола:</span>
+          {statements.map((s) => (
+            <button key={`${s.номер}-${s.i}`} className="time" onClick={() => onStatement(s.номер, s.i)}>
+              т. {s.номер} · {s.час || '?'}
+            </button>
+          ))}
+        </div>
+      )}
+      {turns.length > 0 && (
+        <div>
+          <span className="muted">В транскрипта ({turns.length}):</span>
+          {shown.map((start, k) => (
+            <button key={k} className="time" onClick={() => onSeek(start)} title="Чуй гласа">
+              {formatTime(start)}
+            </button>
+          ))}
+          {turns.length > SHOWN && (
+            <button className="time" onClick={() => setAll(!all)}>
+              {all ? 'по-малко' : `още ${turns.length - SHOWN}`}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
   )
 }

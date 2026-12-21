@@ -10,7 +10,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from typing import Any, TypeVar
 
 import httpx
@@ -30,8 +32,22 @@ class LlmError(Exception):
     """Грешка при обаждане до LLM бекенд или невалиден отговор."""
 
 
+Progress = Callable[[dict[str, Any]], None]
+
+
 class LlmClient(ABC):
-    """Абстрактен клиент за LLM — имплементирай ``chat``."""
+    """Абстрактен клиент за LLM — имплементирай ``chat``.
+
+    ``on_progress`` (ако е зададен) получава докато моделът пише речник с
+    ``етап`` („чете входа“/„мисли“/„пише“), ``токени``, ``мислене``,
+    ``скорост`` (токени/с от първия токен) и ``опит``/``опити``.
+    """
+
+    on_progress: Progress | None = None
+
+    def _progress(self, **fields: Any) -> None:
+        if self.on_progress is not None:
+            self.on_progress(fields)
 
     @abstractmethod
     def chat(self, system: str, user: str) -> str:
@@ -60,7 +76,8 @@ class LlmClient(ABC):
         last_answer: str | None = None
 
         attempts = max_retries + 1
-        for _ in range(attempts):
+        for attempt in range(1, attempts + 1):
+            self._progress(етап="чака модела", токени=0, мислене=0, опит=attempt, опити=attempts)
             answer = self.chat(system_prompt, current_user)
             last_answer = answer
             cleaned = _strip_json_fence(answer)
@@ -133,9 +150,12 @@ class OpenAICompatClient(LlmClient):
             body["temperature"] = self.temperature
         body.update(self.extra_body)
         try:
-            response = self._http.post(f"{self.base_url}/chat/completions", json=body, headers=headers)
-            response.raise_for_status()
-            data = response.json()
+            if self.on_progress is not None:
+                data = self._stream(body, headers)
+            else:
+                response = self._http.post(f"{self.base_url}/chat/completions", json=body, headers=headers)
+                response.raise_for_status()
+                data = response.json()
             self._record(data)
             choice = data["choices"][0]
             if choice.get("finish_reason") == "length":
@@ -152,6 +172,49 @@ class OpenAICompatClient(LlmClient):
             return content
         except (httpx.HTTPError, KeyError, ValueError) as exc:
             raise LlmError(f"OpenAI-съвместимият API върна грешка: {exc}") from exc
+
+    def _stream(self, body: dict[str, object], headers: dict[str, str]) -> dict[str, Any]:
+        """Поточен отговор (за напредъка) — сглобява се във вида на обикновения."""
+        body = {**body, "stream": True, "stream_options": {"include_usage": True}}
+        content: list[str] = []
+        reasoning: list[str] = []
+        data: dict[str, Any] = {}
+        finish: str | None = None
+        last = 0.0
+        first: float | None = None  # първият токен — скоростта е от него, без четенето на входа
+        with self._http.stream("POST", f"{self.base_url}/chat/completions", json=body, headers=headers) as response:
+            response.raise_for_status()
+            for line in response.iter_lines():
+                if not line.startswith("data:"):
+                    continue
+                payload = line.removeprefix("data:").strip()
+                if payload == "[DONE]":
+                    break
+                chunk = json.loads(payload)
+                for key in ("usage", "timings"):
+                    if chunk.get(key):
+                        data[key] = chunk[key]
+                for choice in chunk.get("choices") or []:
+                    delta = choice.get("delta") or {}
+                    if delta.get("reasoning_content"):
+                        reasoning.append(delta["reasoning_content"])
+                    if delta.get("content"):
+                        content.append(delta["content"])
+                    finish = choice.get("finish_reason") or finish
+                now = time.monotonic()
+                tokens = len(content) + len(reasoning)
+                if tokens and first is None:
+                    first = now
+                if now - last >= 1:
+                    last = now
+                    stage = "пише" if content else "мисли" if reasoning else "чете входа"
+                    speed = round(tokens / (now - first), 1) if first is not None and now > first else None
+                    self._progress(етап=stage, токени=tokens, мислене=len(reasoning), скорост=speed)
+        message: dict[str, Any] = {"content": "".join(content) if content or not reasoning else None}
+        if reasoning:
+            message["reasoning_content"] = "".join(reasoning)
+        data["choices"] = [{"message": message, "finish_reason": finish}]
+        return data
 
     def _record(self, data: dict[str, Any]) -> None:
         """Натрупва броя токени от ``usage`` и скоростта от ``timings`` (llama.cpp)."""

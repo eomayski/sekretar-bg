@@ -165,3 +165,29 @@ button.add { font-size: 0.85rem; color: var(--accent); border-style: dashed; mar
 .voices[open] summary { margin-bottom: 0.6rem; }
 button.time.para { margin-right: 0.3rem; padding: 0 0.25rem; font-size: 0.75rem; color: var(--muted); }
 .turn-text + .turn-text { margin-top: 0.45rem; }
+.transcript-tools { flex-wrap: wrap; gap: 0.4rem; }
+.word-nav { display: inline-flex; align-items: center; gap: 0.4rem; }
+.word-nav button { padding: 0.1rem 0.5rem; }
+.downloads a { margin-left: 0.5rem; }
+.w.focus { outline: 2px solid var(--bad); outline-offset: 1px; }
+.turn-text { position: relative; }
+button.edit-para { position: absolute; left: -1.25rem; top: 0; padding: 0 0.2rem; font-size: 0.8rem; border-color: transparent; background: transparent; color: var(--muted); opacity: 0; }
+.turn-text:hover button.edit-para { opacity: 1; }
+button.edit-para:hover:not(:disabled) { color: var(--accent); }
+.para-edit { margin: 0.3rem 0; }
+.para-edit textarea { min-height: 5rem; }
+.para-edit-actions { display: flex; gap: 0.5rem; align-items: center; margin-top: 0.3rem; }
+.voice { border-bottom: 1px solid var(--line); padding-bottom: 0.4rem; margin-bottom: 0.5rem; }
+.voice:last-child { border-bottom: 0; }
+.voice-links > div { margin: 0.15rem 0; }
+.voice-links .muted { margin-right: 0.3rem; }
+@keyframes flash { from { background: var(--now); } to { background: transparent; } }
+.statement.flash { animation: flash 2.5s ease-out; border-left-color: var(--accent); }
+
+.job-progress-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 0.35rem; }
+.bar { height: 8px; border-radius: 999px; background: var(--accent-soft); overflow: hidden; margin-bottom: 0.3rem; }
+.bar > div { height: 100%; background: var(--accent); border-radius: 999px; transition: width 1s linear; }
+.bar.indeterminate > div { width: 30%; animation: slide 1.6s ease-in-out infinite; }
+@keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+.job-progress.compact { margin-top: 0.35rem; max-width: 22rem; font-size: 0.85rem; }
+.job-progress.compact .bar { height: 5px; }

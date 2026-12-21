@@ -14,17 +14,18 @@ import re
 import shutil
 from collections.abc import Iterator
 from datetime import UTC, datetime
+from urllib.parse import quote
 from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from sekretar import db, jobs
+from sekretar import db, export, jobs
 from sekretar.checks import check_protocol
 from sekretar.schema import Протокол
 from sekretar.transcript import Transcript
@@ -48,6 +49,7 @@ class JobOut(BaseModel):
     kind: str
     status: str
     error: str | None
+    progress: dict[str, Any] | None = None
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
@@ -226,7 +228,43 @@ def create_app(
             raise HTTPException(404, "Заседанието още няма транскрипт.")
         # Един вид за плейъра: „word“ вместо „w“ на bgmasr, етикети SPEAKER_XX вместо номера.
         transcript = Transcript.model_validate(meeting.transcript.data).model_dump(mode="json")
-        return {"transcript": transcript, "identification": meeting.transcript.identification}
+        return {
+            "transcript": transcript,
+            "identification": meeting.transcript.identification,
+            "edited_at": meeting.transcript.edited_at,
+        }
+
+    @app.put("/meetings/{meeting_id}/transcript")
+    def save_transcript(meeting_id: int, body: Transcript, session: SessionDep) -> dict[str, Any]:
+        """Поправки на секретаря в текста и говорителите. Първият изход на ASR се пази."""
+        meeting = meeting_or_404(session, meeting_id)
+        stored = meeting.transcript
+        if stored is None:
+            raise HTTPException(404, "Заседанието още няма транскрипт.")
+        if any(v.approved for v in meeting.versions):
+            raise HTTPException(409, "Протоколът е одобрен — транскриптът не може да се променя.")
+        if stored.original is None:
+            stored.original = stored.data
+        stored.data = body.model_dump(mode="json")
+        stored.edited_at = datetime.now(UTC)
+        session.commit()
+        return get_transcript(meeting_id, session)
+
+    @app.get("/meetings/{meeting_id}/transcript/download")
+    def download_transcript(meeting_id: int, session: SessionDep, format: str = "docx") -> Response:
+        """Транскриптът като файл: ``?format=docx|txt|srt``."""
+        meeting = meeting_or_404(session, meeting_id)
+        if meeting.transcript is None:
+            raise HTTPException(404, "Заседанието още няма транскрипт.")
+        if format not in export.FORMATS:
+            raise HTTPException(422, f"Форматът трябва да е един от: {', '.join(export.FORMATS)}.")
+        title = f"Транскрипт — {meeting.organization.name}, заседание от {meeting.date}"
+        content = export.transcript_file(jobs.transcript_of(meeting), format, title)
+        filename = f"транскрипт-{meeting.date}.{format}"
+        return Response(content, media_type=export.FORMATS[format], headers={
+            "Content-Disposition": f"attachment; filename=\"transcript-{meeting.date}.{format}\"; "
+                                   f"filename*=UTF-8''{quote(filename)}",
+        })
 
     @app.post("/meetings/{meeting_id}/draft", response_model=JobOut, status_code=202)
     def redraft(meeting_id: int, session: SessionDep) -> db.Job:

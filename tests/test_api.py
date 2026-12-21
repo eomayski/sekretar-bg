@@ -29,6 +29,7 @@ def _протокол(резюме: str = "Предлага корекция н�
 
 class _Draft(LlmClient):
     def chat(self, system: str, user: str) -> str:
+        self._progress(етап="пише", токени=120, мислене=100)
         return _протокол()
 
 
@@ -83,6 +84,10 @@ def test_целият_поток_до_одобрение(env) -> None:
     assert meeting["status"] == "за преглед"
     assert [(v["version"], v["kind"]) for v in meeting["versions"]] == [(1, "чернова"), (2, "корекция")]
     assert [j["status"] for j in meeting["jobs"]] == ["готова", "готова"]
+    # Напредъкът остава в задачата; очакваните токени са по дължината на транскрипта.
+    progress = meeting["jobs"][0]["progress"]
+    assert progress["етап"] == "пише" and progress["токени"] == 120 and progress["опит"] == 1
+    assert progress["очаквани"] == round(progress["знаци"] * 0.6)
 
     current = client.get(f"/meetings/{meeting['id']}/protocol").json()
     assert current["protocol"]["точки"][0]["изказвания"][0]["резюме"] == "Предложи корекция на бюджета."
@@ -103,6 +108,8 @@ def test_целият_поток_до_одобрение(env) -> None:
     # След одобрение — нищо не се променя.
     assert client.put(f"/meetings/{meeting['id']}/protocol", json=edited).status_code == 409
     assert client.post(f"/meetings/{meeting['id']}/draft").status_code == 409
+    transcript = client.get(f"/meetings/{meeting['id']}/transcript").json()["transcript"]
+    assert client.put(f"/meetings/{meeting['id']}/transcript", json=transcript).status_code == 409
 
 
 def test_без_транскрипт_чака_транскрипция(env) -> None:
@@ -155,3 +162,65 @@ def test_валидация_на_входа(env) -> None:
     assert no_org.status_code == 404
     assert client.post("/organizations", json={"slug": "sak", "name": "Друг"}).status_code == 409
     assert client.get("/meetings/999").status_code == 404
+
+
+def test_поправка_и_изтегляне_на_транскрипта(env, tmp_path: Path) -> None:
+    client, factory = env
+    meeting = _upload(client)
+    url = f"/meetings/{meeting['id']}/transcript"
+    original = client.get(url).json()["transcript"]
+    edited = json.loads(json.dumps(original))
+    edited["turns"][0]["speaker"] = "Иван Петров"
+    edited["turns"][0]["text"] = "Поправен текст."
+    saved = client.put(url, json=edited).json()
+    assert saved["transcript"]["turns"][0]["text"] == "Поправен текст."
+    assert saved["edited_at"] is not None
+
+    client.put(url, json=edited)  # втора поправка — първият изход на ASR остава
+    with factory() as session:
+        stored = session.get(db.Meeting, meeting["id"]).transcript
+        assert stored.original["turns"][0]["text"] == original["turns"][0]["text"]
+
+    txt = client.get(f"{url}/download?format=txt")
+    assert txt.headers["content-type"].startswith("text/plain")
+    assert "Иван Петров: Поправен текст." in txt.text
+    assert "attachment" in txt.headers["content-disposition"]
+    assert "-->" in client.get(f"{url}/download?format=srt").text
+    docx = client.get(f"{url}/download?format=docx")
+    assert docx.content[:2] == b"PK"  # zip
+    assert client.get(f"{url}/download?format=pdf").status_code == 422
+
+    # Старата база без новите колони се допълва при отваряне.
+    engine = db.make_engine(f"sqlite:///{(tmp_path / 'old.db').as_posix()}")
+    with engine.begin() as connection:
+        from sqlalchemy import text
+        connection.execute(text("ALTER TABLE transcripts DROP COLUMN original"))
+    engine.dispose()
+    db.make_engine(f"sqlite:///{(tmp_path / 'old.db').as_posix()}")
+
+
+def test_очакваните_токени_са_по_предишната_чернова(env) -> None:
+    client, factory = env
+    _upload(client)
+    while jobs.run_once(factory, HANDLERS):
+        pass
+    second = _upload(client)
+    while jobs.run_once(factory, HANDLERS):
+        pass
+    first_progress = client.get("/meetings").json()[1]["jobs"][0]["progress"]
+    progress = client.get(f"/meetings/{second['id']}").json()["jobs"][0]["progress"]
+    assert progress["очаквани"] == round(progress["знаци"] * 120 / first_progress["знаци"])
+
+
+def test_напредъкът_се_натрупва_през_частите(monkeypatch) -> None:
+    seen: list[dict] = []
+    monkeypatch.setattr(jobs, "report_progress", seen.append)
+    parts = jobs._Parts()
+    parts.part(1, 2)
+    parts({"етап": "мисли", "токени": 100, "мислене": 100})
+    parts({"етап": "пише", "токени": 300, "мислене": 200})
+    parts.part(2, 2)
+    parts({"етап": "чака модела", "токени": 0, "мислене": 0, "опит": 1})
+    parts({"етап": "мисли", "токени": 50, "мислене": 50})
+    assert seen[-1] == {"етап": "мисли", "токени": 350, "мислене": 250}
+    assert {"част": 2, "части": 2} in seen

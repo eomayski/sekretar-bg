@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import type { Гласуване, Изказване, Протокол, Решение, Точка } from './api'
 import { parseTime, splitTimes } from './time'
-import { isUnknownVoice } from './protocol'
+import { isUnknownVoice, statementId } from './protocol'
 
 export type Update = (change: (p: Протокол) => void) => void
 
@@ -134,6 +134,7 @@ function PointEditor({ точка, warnings, readOnly, onSeek, change }: PointPr
       {точка.изказвания.map((изк, i) => (
         <StatementEditor
           key={i}
+          id={statementId(точка.номер, i)}
           изк={изк}
           readOnly={readOnly}
           onSeek={onSeek}
@@ -176,6 +177,7 @@ function PointEditor({ точка, warnings, readOnly, onSeek, change }: PointPr
 }
 
 interface StatementProps {
+  id: string
   изк: Изказване
   readOnly: boolean
   onSeek: (seconds: number) => void
@@ -183,10 +185,10 @@ interface StatementProps {
   remove: () => void
 }
 
-function StatementEditor({ изк, readOnly, onSeek, change, remove }: StatementProps) {
+function StatementEditor({ id, изк, readOnly, onSeek, change, remove }: StatementProps) {
   const seconds = parseTime(изк.час)
   return (
-    <div className="statement">
+    <div className="statement" id={id}>
       <div className="statement-head">
         <button className="time" disabled={seconds === null} onClick={() => seconds !== null && onSeek(seconds)} title="Пусни оттук">
           ▶

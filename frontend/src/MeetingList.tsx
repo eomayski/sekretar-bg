@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api, isBusy, type Meeting } from './api'
+import { activeJob, api, isBusy, type Meeting } from './api'
+import { JobProgress } from './JobProgress'
 import { NewMeetingForm } from './NewMeetingForm'
 import { StatusBadge } from './StatusBadge'
 
@@ -68,6 +69,7 @@ export function MeetingList() {
           <tbody>
             {meetings.map((m) => {
               const failed = [...m.jobs].reverse().find((j) => j.status === 'грешка')
+              const job = activeJob(m)
               return (
                 <tr key={m.id}>
                   <td>
@@ -77,6 +79,7 @@ export function MeetingList() {
                   <td>{m.agenda.length}</td>
                   <td>
                     <StatusBadge status={m.status} />
+                    {job && <JobProgress job={job} compact />}
                     {failed && m.status === 'грешка' && <div className="job-error">{failed.error}</div>}
                   </td>
                   <td className="actions">

@@ -327,3 +327,64 @@ def test_draft_protocol_иска_нов_отговор_при_липсваща_�
     assert [т.номер for т in протокол.точки] == [1, 2, 3]
     assert len(client.calls) == 2
     assert "липсват точки от дневния ред: [2, 3]" in client.calls[1][1]
+
+
+def _long_transcript() -> Transcript:
+    """30 изказвания по ~100 знака; най-дългата пауза е преди изказване 16."""
+    turns = []
+    t = 0.0
+    for i in range(30):
+        t += 30.0 if i == 16 else 2.0
+        turns.append(Turn(speaker="Иван Петров", start=t, end=t + 10, text=f"Изказване {i}. " + "дума " * 18))
+        t += 10
+    return Transcript(turns=turns)
+
+
+def test_дълъг_транскрипт_се_дели_при_най_дългата_пауза() -> None:
+    transcript = _long_transcript()
+    parts = draft_module.split_transcript(transcript, max_chars=3000)
+    assert len(parts) == 2
+    assert parts[1].turns[0].text.startswith("Изказване 16.")
+    assert sum(len(p.turns) for p in parts) == 30
+    assert draft_module.split_transcript(transcript, max_chars=100_000) == [transcript]
+
+
+def _part(точка_1: dict, точка_2: dict) -> str:
+    return Протокол(
+        орган="Общински съвет", дата="2026-03-31", присъстващи=[], отсъстващи=[],
+        точки=[{"номер": 1, "заглавие": AGENDA[0], **точка_1}, {"номер": 2, "заглавие": AGENDA[1], **точка_2},
+               {"номер": 3, "заглавие": AGENDA[2], "обсъждане": draft_module.НЕ_Е_ОБСЪЖДАНО_В_ЧАСТТА}],
+    ).model_dump_json()
+
+
+class _PartsClient(LlmClient):
+    def __init__(self, answers: list[str]) -> None:
+        self.answers = answers
+        self.calls: list[str] = []
+
+    def chat(self, system: str, user: str) -> str:
+        self.calls.append(user)
+        return self.answers.pop(0)
+
+
+def test_чернова_на_части_се_слива_по_точки() -> None:
+    изк = lambda час, текст: {"час": час, "говорител": "Иван Петров", "резюме": текст}  # noqa: E731
+    реш = {"текст": "Приема корекцията.", "предложение": None, "гласуване": None}
+    client = _PartsClient([
+        _part({"обсъждане": "Обсъдиха бюджета.", "изказвания": [изк("00:02", "Предложи корекция.")]},
+              {"обсъждане": draft_module.НЕ_Е_ОБСЪЖДАНО_В_ЧАСТТА}),
+        _part({"обсъждане": "Гласуваха корекцията.", "изказвания": [изк("03:40", "Подкрепи.")], "решения": [реш]},
+              {"обсъждане": "Обсъдиха градината.", "изказвания": [изк("05:00", "Попита за срока.")]}),
+    ])
+    parts_seen: list[tuple[int, int]] = []
+    протокол = draft_protocol(client, _long_transcript(), AGENDA, "Общински съвет", "2026-03-31",
+                              max_chars=3000, on_part=lambda n, total: parts_seen.append((n, total)))
+
+    assert parts_seen == [(1, 2), (2, 2)]
+    assert "ЧАСТ: Това е част 1 от 2" in client.calls[0] and "предишната част" not in client.calls[0]
+    assert "В края на предишната част се обсъждаше точка 1" in client.calls[1]
+    т1, т2, т3 = протокол.точки
+    assert т1.обсъждане == "Обсъдиха бюджета.\n\nГласуваха корекцията."
+    assert [и.час for и in т1.изказвания] == ["00:02", "03:40"] and len(т1.решения) == 1
+    assert т2.обсъждане == "Обсъдиха градината." and len(т2.изказвания) == 1
+    assert т3.обсъждане == "Не е обсъждано." and т3.изказвания == []

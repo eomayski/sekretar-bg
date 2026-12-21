@@ -48,11 +48,26 @@ export interface ЗаПреглед {
   причина: string | null
 }
 
+/** Напредък от работника (sekretar/jobs.py: report_progress). */
+export interface JobProgressData {
+  етап?: string
+  токени?: number
+  мислене?: number
+  скорост?: number | null
+  очаквани?: number | null
+  знаци?: number
+  опит?: number
+  опити?: number
+  част?: number
+  части?: number
+}
+
 export interface Job {
   id: number
   kind: string
   status: string
   error: string | null
+  progress: JobProgressData | null
   created_at: string
   started_at: string | null
   finished_at: string | null
@@ -123,6 +138,12 @@ export interface Identification {
   кандидат: string | null
 }
 
+export interface TranscriptOut {
+  transcript: Transcript
+  identification: Identification[]
+  edited_at: string | null
+}
+
 export class ApiError extends Error {}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -154,8 +175,9 @@ export const api = {
   meetings: () => request<Meeting[]>('/meetings'),
   meeting: (id: number) => request<Meeting>(`/meetings/${id}`),
   createMeeting: (form: FormData) => request<Meeting>('/meetings', { method: 'POST', body: form }),
-  transcript: (id: number) =>
-    request<{ transcript: Transcript; identification: Identification[] }>(`/meetings/${id}/transcript`),
+  transcript: (id: number) => request<TranscriptOut>(`/meetings/${id}/transcript`),
+  saveTranscript: (id: number, transcript: Transcript) =>
+    request<TranscriptOut>(`/meetings/${id}/transcript`, json('PUT', transcript)),
   protocol: (id: number, version?: number) =>
     request<Version>(`/meetings/${id}/protocol${version ? `?version=${version}` : ''}`),
   saveProtocol: (id: number, protocol: Протокол) =>
@@ -167,6 +189,12 @@ export const api = {
 }
 
 export const recordingUrl = (id: number) => `/api/meetings/${id}/recording`
+export const transcriptDownloadUrl = (id: number, format: 'docx' | 'txt' | 'srt') =>
+  `/api/meetings/${id}/transcript/download?format=${format}`
 
 /** Заседание, по което работникът още не е приключил. */
 export const isBusy = (m: Meeting) => m.jobs.some((j) => j.status === 'чака' || j.status === 'работи')
+
+/** Текущата задача на заседанието (работеща или първата чакаща). */
+export const activeJob = (m: Meeting) =>
+  m.jobs.find((j) => j.status === 'работи') ?? m.jobs.find((j) => j.status === 'чака')
