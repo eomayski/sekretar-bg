@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import re
 
-from sekretar.schema import Протокол
+from sekretar.schema import Протокол, Точка
+from sekretar.spoken import Spoken, spoken_numbers
 from sekretar.transcript import Transcript, format_timestamp
 
 # Дума на латиница от поне три букви — признак за отклонение към друг език
@@ -186,6 +187,97 @@ def check_audio(
     return warnings
 
 
+# „10 000“ е едно число; „10995/2025“, „639,11“ и „4.30“ се проверяват на части.
+_NUMBER_RE = re.compile(r"(?<!\d)\d{1,3}(?:[ \u00a0]\d{3})+(?!\d)|\d+")
+# Гласовете често се броят по имена, не се казват като число (вж. check_votes).
+_VOTES_RE = re.compile(r"\b\d+ (?:глас\w*|„?за\b“?|„?против\b“?|„?въздържал\w*“?)")
+_CASE_RE = re.compile(r"(?:№|\bдел[оа]\w*)\s*(\d{1,3}(?:[ \u00a0]\d{3})+(?!\d)|\d{3,})")
+# Моделът отнася казаното и към съседните изказвания.
+_BEFORE_S, _AFTER_S = 60, 180
+
+
+def _numbers(text: str) -> list[str]:
+    """Числата в текста като низове от цифри, без повторения и водещи нули."""
+    text = _VOTES_RE.sub(" ", text)
+    found = (re.sub(r"\D", "", n).lstrip("0") or "0" for n in _NUMBER_RE.findall(text))
+    return list(dict.fromkeys(found))
+
+
+def _close(a: str, b: str) -> bool:
+    """Една сменена, пропусната или добавена цифра, или две разменени."""
+    if a == b or abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) == len(b):
+        differ = [i for i in range(len(a)) if a[i] != b[i]]
+        return len(differ) == 1 or (len(differ) == 2 and a[differ[0]] == b[differ[1]] and a[differ[1]] == b[differ[0]])
+    short, long = sorted((a, b), key=len)
+    return any(long[:i] + long[i + 1 :] == short for i in range(len(long)))
+
+
+def check_numbers(
+    протокол: Протокол, transcript: Transcript, glossary: list[str] | None = None
+) -> list[str]:
+    """Числа в протокола (дела, суми, дати, срокове), които не се чуват в записа.
+
+    Числата в изказване се търсят около часа му, тези в обсъждането и
+    решенията — в целия откъс на точката. Приема се всеки възможен прочит на
+    казаното, затова предупреждение има само когато никой не съвпада. Година
+    може да е казана съкратено („двайсет и шеста“) или да е тази на заседанието.
+    Номер на дело, който навсякъде е чут двусмислено („седем сто четиринайсет“ —
+    714 или 7114) или несигурно, се отбелязва веднъж за точката — сверява се с преписката.
+    Гласуванията се проверяват от :func:`check_votes`.
+    """
+    spoken = spoken_numbers(transcript.words)
+    if not spoken:
+        return []
+    known = {n for text in [протокол.дата, *(glossary or []), *(т.заглавие for т in протокол.точки)] for n in _numbers(text)}
+    starts = sorted({s for т in протокол.точки for i in т.изказвания if (s := _seconds(i.час)) is not None})
+    warnings: list[str] = []
+
+    def unclear(точка: Точка, heard: list[Spoken]) -> None:
+        texts = [r.текст for r in точка.решения] + [i.резюме for i in точка.изказвания] + [точка.обсъждане]
+        for number in dict.fromkeys(n for text in texts for c in _CASE_RE.findall(text) for n in _numbers(c)):
+            found = [(s, other) for s in heard if (other := s.alternatives(number)) is not None]
+            if found and all(other or s.unsure for s, other in found):
+                others = sorted(set().union(*(other for _, other in found)), key=len)
+                places = ", ".join(f"[{format_timestamp(s.start)}] „{s.text}“" for s, _ in found[:3])
+                doubt = f"може да е и {' или '.join(others[:2])}" if others else "е чут несигурно"
+                warnings.append(
+                    f"Точка {точка.номер}: номерът на дело „{number}“ {doubt} — "
+                    f"чува се {places}. Сверете го с преписката."
+                )
+
+    def scan(where: str, text: str | None, heard: list[Spoken]) -> None:
+        readings = set().union(*(s.readings for s in heard)) if heard else set()
+        for number in _numbers(text or ""):
+            year = number[2:].lstrip("0") if re.fullmatch(r"20\d\d", number) else None
+            if number in known or number in readings or (year and year in readings):
+                continue
+            message = f"{where}: числото „{number}“ не се чува в записа"
+            similar = [s for s in heard if len(number) >= 3 and any(_close(number, r) for r in s.readings)]
+            if similar:
+                message += " — чува се " + ", ".join(f"[{format_timestamp(s.start)}] „{s.text}“" for s in similar[:3])
+            warnings.append(message + ".")
+
+    for точка in протокол.точки:
+        spans: list[tuple[float, float]] = []
+        for изказване in точка.изказвания:
+            start = _seconds(изказване.час)
+            if start is None:
+                continue
+            end = next((s for s in starts if s > start), float("inf"))
+            spans.append((start - _BEFORE_S, end + _AFTER_S))
+            scan(f"Точка {точка.номер}, изказване [{изказване.час}]", изказване.резюме,
+                 [s for s in spoken if spans[-1][0] <= s.start < spans[-1][1]])
+        heard = [s for s in spoken if any(a <= s.start < b for a, b in spans)] if spans else spoken
+        scan(f"Точка {точка.номер}, обсъждане", точка.обсъждане, heard)
+        for k, решение in enumerate(точка.решения, start=1):
+            scan(f"Точка {точка.номер}, решение {k}",
+                 " | ".join(filter(None, (решение.текст, решение.предложение, решение.срок))), heard)
+        unclear(точка, heard)
+    return warnings
+
+
 def check_protocol(
     протокол: Протокол,
     transcript: Transcript,
@@ -197,5 +289,6 @@ def check_protocol(
         check_statements(протокол, transcript, speaker_names)
         + check_latin(протокол, glossary)
         + check_votes(протокол)
+        + check_numbers(протокол, transcript, glossary)
         + check_audio(протокол, transcript, glossary=glossary)
     )

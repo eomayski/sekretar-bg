@@ -97,6 +97,17 @@ must be in Bulgarian.
      the proofreader's own doubts and every accepted change go to a review list.
    - "Re-listen" list (`checks.check_audio`): statements whose source audio had
      low-confidence words or names swapped by KenLM, with the exact time of each word.
+   - Numbers (`checks.check_numbers`, `sekretar/spoken.py`): every number in the draft must
+     match some reading of what was said nearby (case numbers are dictated in pieces:
+     „двайсет и пет сто осемдесет и четири“ = 25184). A case number that is only ever heard
+     ambiguously (714 / 7114) is flagged to be checked against the case file. On the two real
+     drafts: 4 warnings for ~300 numbers; a changed digit is caught in 95–98 % of numbers
+     with 3+ digits, 72 % with two, 18 % with one (small numbers are spoken all the time).
+   - KenLM invents number words from fragments („десет хи осемдесет и седем“ became
+     10087 instead of 1087). `spoken.mark_unsure` prepares the draft input: if the same
+     words are said elsewhere without the invented one, it is dropped; otherwise the number
+     gets „[неясно]“ (the fragment is sometimes a real, swallowed „хиляди“ — 32060). The
+     stored transcript is not changed. Asking the model to do the comparison did not work.
    - Anti-hallucination rules in the prompt: only record what was said/adopted; if
      something is unclear, mark it "не е ясно от записа" instead of inventing; every
      decision must be traceable to an actual utterance in the transcript.
