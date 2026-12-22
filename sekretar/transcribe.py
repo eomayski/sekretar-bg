@@ -15,6 +15,7 @@ import json
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -127,6 +128,27 @@ def transcribe(
     if start:
         result["offset_s"] = start
     return result
+
+
+def transcribe_apart(
+    path: str | Path, model_dir: str | Path = "bgmasr", device: str | None = None
+) -> dict[str, Any]:
+    """Като :func:`transcribe`, но в отделен процес.
+
+    PyTorch държи част от видеокартата, докато процесът му е жив, а след
+    разпознаването тя трябва цялата на LLM-а.
+    """
+    with tempfile.TemporaryDirectory() as folder:
+        output = Path(folder) / "transcript.json"
+        cmd = [sys.executable, "-X", "utf8", "-m", "sekretar.transcribe", str(path),
+               "-o", str(output), "--model", str(model_dir)]
+        if device:
+            cmd += ["--device", device]
+        proc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                              encoding="utf-8", errors="replace")
+        if proc.returncode:
+            raise RuntimeError(f"Разпознаването на речта не успя: {proc.stderr.strip()[-1000:]}")
+        return json.loads(output.read_text(encoding="utf-8"))
 
 
 def _build_parser() -> argparse.ArgumentParser:

@@ -22,8 +22,13 @@ uv pip install --python .venv -e ".[api,dev]"
 export SEKRETAR_LLM_BASE_URL=http://127.0.0.1:8888/v1
 export SEKRETAR_LLM_MODEL=unsloth/Qwen4-35B-A3B-GGUF
 export SEKRETAR_LLM_API_KEY=...            # ако сървърът иска ключ
-export SEKRETAR_PROOFREAD_MODEL=...        # по желание — езикова корекция
+export SEKRETAR_PROOFREAD_MODEL=unsloth/gemma-4-26B-A4B-it-GGUF   # по желание — езикова корекция
 ```
+
+При Unsloth Studio работникът сам сменя модела: освобождава видеокартата преди
+транскрипцията (освен при `SEKRETAR_ASR_DEVICE=cpu`) и зарежда нужния модел преди
+черновата и корекцията, с контекст `SEKRETAR_LLM_CONTEXT` (65536). Моделите трябва
+да са изтеглени. При други сървъри (Ollama, llama.cpp) не пипа нищо.
 
 База: SQLite (`data/sekretar.db`) по подразбиране или PostgreSQL:
 

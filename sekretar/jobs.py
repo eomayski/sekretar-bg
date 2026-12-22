@@ -27,6 +27,7 @@ from sekretar import db
 from sekretar.checks import check_protocol
 from sekretar.glossary import apply_glossary, parse_glossary
 from sekretar.llm import LlmClient, OpenAICompatClient, client_from_env
+from sekretar.llm.server import free_gpu, load_for
 from sekretar.schema import Протокол
 from sekretar.transcript import Transcript, format_transcript
 
@@ -214,13 +215,15 @@ def glossary_terms(meeting: db.Meeting) -> list[str]:
 
 def transcribe_meeting(session: Session, meeting: db.Meeting) -> None:
     """bgmasr → речник → имена от гласовите отпечатъци (ако има библиотека)."""
-    from sekretar.transcribe import load_audio, transcribe
+    from sekretar.transcribe import load_audio, transcribe_apart
 
+    device = os.environ.get("SEKRETAR_ASR_DEVICE") or None
+    if device != "cpu":
+        report_progress({"етап": "освобождава видеокартата"})
+        free_gpu()
     report_progress({"етап": "разпознава речта"})
-    result = transcribe(
-        meeting.recording_path,
-        os.environ.get("SEKRETAR_BGMASR_DIR", "bgmasr"),
-        device=os.environ.get("SEKRETAR_ASR_DEVICE") or None,
+    result = transcribe_apart(
+        meeting.recording_path, os.environ.get("SEKRETAR_BGMASR_DIR", "bgmasr"), device=device,
     )
     apply_glossary(result, parse_glossary(meeting.organization.glossary))
     identification: list[dict] = []
@@ -250,6 +253,14 @@ def save_transcript(
     session.refresh(meeting)
 
 
+def _load_model(client: LlmClient) -> LlmClient:
+    """Зарежда модела на клиента, ако е локален."""
+    if isinstance(client, OpenAICompatClient):
+        report_progress({"етап": "зарежда модела"})
+        load_for(client)
+    return client
+
+
 def draft_meeting(
     session: Session,
     meeting: db.Meeting,
@@ -265,7 +276,7 @@ def draft_meeting(
     transcript = transcript_of(meeting)
     glossary = glossary_terms(meeting)
     _expect(session, ЧЕРНОВА, len(format_transcript(transcript)))
-    client = client or client_from_env()
+    client = client or _load_model(client_from_env())
     parts = _Parts()
     client.on_progress = parts
     протокол = draft_protocol(
@@ -302,7 +313,7 @@ def proofread_meeting(session: Session, meeting: db.Meeting, client: LlmClient |
         raise ValueError("Няма чернова за корекция.")
     glossary = glossary_terms(meeting)
     _expect(session, КОРЕКЦИЯ, len(json.dumps(current.data, ensure_ascii=False)))
-    client = client or _proofread_client()
+    client = client or _load_model(_proofread_client())
     client.on_progress = report_progress
     after, review = proofread(client, Протокол.model_validate(current.data), glossary)
     add_version(session, meeting, КОРЕКЦИЯ, after, review=[r.model_dump() for r in review],

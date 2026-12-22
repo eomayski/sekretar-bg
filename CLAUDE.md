@@ -129,8 +129,12 @@ must be in Bulgarian.
   does not run on Windows, and Celery would add Redis just to order jobs. Steps chain
   транскрипция → чернова → корекция → „за преглед“. Protocol versions are immutable
   rows (чернова / корекция / редакция); only the latest can be approved, and nothing
-  changes after approval. Proofreading needs the second model loaded — Unsloth serves
-  one model at a time, so switching models between steps is still manual.
+  changes after approval. Unsloth serves one model at a time, so the worker switches them
+  (`sekretar/llm/server.py`, `/v1/load` and `/v1/unload`): GPU freed before ASR, Qwen
+  loaded before a draft, Gemma before proofreading. Slow Unsloth calls answer 200 even on
+  failure, so the state is re-read from `/v1/models` after each switch. A busy model
+  (409) is never forced out — the job fails with a message. ASR runs in a child process
+  because PyTorch keeps VRAM until its process exits.
   Only one worker may run (lock file `data/worker.lock`): a second one marks the
   first one's running job as interrupted and competes for the GPU — on 2026-12-20 a
   stray transcription next to Qwen made reading an 18k-token draft input take 24 min.
