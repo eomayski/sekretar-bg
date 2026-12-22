@@ -16,6 +16,22 @@ uv pip install --python .venv -e ".[api,dev]"
 
 ## Пускане
 
+Всичко наведнъж (API, работник и фронтенд в един прозорец) — двоен клик на
+`start.cmd` под Windows, `./start.sh` под Linux или:
+
+```sh
+cp .env.example .env            # еднократно: ключ за LLM сървъра, видеокарта/процесор
+(cd frontend && npm install)    # еднократно
+python -m sekretar.run          # http://localhost:5173, спиране с Ctrl+C
+```
+
+Unsloth Studio се пуска отделно. Каквото вече върви, се прескача. Базата е
+`data/sekretar.db`, записите — в `data/recordings/`; архивирайте папка `data/`.
+
+### Настройки и ръчно пускане
+
+`SEKRETAR_*` се задават в `.env` (чете се само от `sekretar.run`) или в средата.
+
 Локален LLM (Unsloth Studio / llama.cpp / Ollama) с OpenAI-съвместимо API:
 
 ```sh

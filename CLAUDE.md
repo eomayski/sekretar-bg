@@ -135,6 +135,9 @@ must be in Bulgarian.
   failure, so the state is re-read from `/v1/models` after each switch. A busy model
   (409) is never forced out — the job fails with a message. ASR runs in a child process
   because PyTorch keeps VRAM until its process exits.
+  `start.cmd` / `start.sh` (`python -m sekretar.run`) starts API, worker and frontend together, with
+  settings from `.env`. Never point the app the user works in at a temporary folder: on
+  2026-12-22 a database kept in a scratch directory was wiped with two meetings in it.
   Only one worker may run (lock file `data/worker.lock`): a second one marks the
   first one's running job as interrupted and competes for the GPU — on 2026-12-20 a
   stray transcription next to Qwen made reading an 18k-token draft input take 24 min.
