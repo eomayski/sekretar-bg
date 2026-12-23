@@ -5,8 +5,8 @@
 една по една от един работник (``python -m sekretar.worker``). RQ не работи
 под Windows, а Celery би добавил Redis само за да подрежда задачите.
 
-Стъпките се верижат: транскрипция → чернова → корекция (ако е зададен
-``SEKRETAR_PROOFREAD_MODEL``) → „за преглед“ от секретаря.
+Стъпките се верижат: транскрипция → чернова → корекция (ако е избрана за
+заседанието или в общите настройки, :mod:`sekretar.settings`) → „за преглед“.
 """
 
 from __future__ import annotations
@@ -23,10 +23,10 @@ from pathlib import Path
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session, sessionmaker
 
-from sekretar import db
+from sekretar import db, settings
 from sekretar.checks import check_protocol
 from sekretar.glossary import apply_glossary, parse_glossary
-from sekretar.llm import LlmClient, OpenAICompatClient, client_from_env
+from sekretar.llm import LlmClient, OpenAICompatClient
 from sekretar.llm.server import free_gpu, load_for
 from sekretar.schema import Протокол
 from sekretar.transcript import Transcript, format_transcript
@@ -183,6 +183,7 @@ def add_version(
     протокол: Протокол,
     review: list[dict] | None = None,
     warnings: list[str] | None = None,
+    model: str | None = None,
 ) -> db.ProtocolVersion:
     """Нова версия на протокола. След одобрение протоколът не се променя."""
     if any(v.approved for v in meeting.versions):
@@ -190,7 +191,7 @@ def add_version(
     number = max((v.version for v in meeting.versions), default=0) + 1
     version = db.ProtocolVersion(
         meeting=meeting, version=number, kind=kind, data=протокол.model_dump(mode="json"),
-        review=review or [], warnings=warnings or [],
+        review=review or [], warnings=warnings or [], model=model,
     )
     session.add(version)
     return version
@@ -217,13 +218,15 @@ def transcribe_meeting(session: Session, meeting: db.Meeting) -> None:
     """bgmasr → речник → имена от гласовите отпечатъци (ако има библиотека)."""
     from sekretar.transcribe import load_audio, transcribe_apart
 
-    device = os.environ.get("SEKRETAR_ASR_DEVICE") or None
+    common = settings.load()
+    device = (meeting.options or {}).get("asr_device") or common.asr_device
     if device != "cpu":
         report_progress({"етап": "освобождава видеокартата"})
-        free_gpu()
+        free_gpu(common.base_url, common.api_key)
     report_progress({"етап": "разпознава речта"})
     result = transcribe_apart(
-        meeting.recording_path, os.environ.get("SEKRETAR_BGMASR_DIR", "bgmasr"), device=device,
+        meeting.recording_path, os.environ.get("SEKRETAR_BGMASR_DIR", "bgmasr"),
+        device=None if device == "auto" else device,
     )
     apply_glossary(result, parse_glossary(meeting.organization.glossary))
     identification: list[dict] = []
@@ -269,14 +272,15 @@ def draft_meeting(
 ) -> None:
     """Чернова от LLM-а (с мислене — ~20 мин за час запис).
 
-    След нея се пуска корекция, ако е зададен ``SEKRETAR_PROOFREAD_MODEL``.
+    След нея се пуска корекция, ако е избрана за заседанието или в общите настройки.
     """
     from sekretar.draft import draft_protocol
 
     transcript = transcript_of(meeting)
     glossary = glossary_terms(meeting)
     _expect(session, ЧЕРНОВА, len(format_transcript(transcript)))
-    client = client or _load_model(client_from_env())
+    common = settings.load()
+    client = client or _load_model(common.draft_client())
     parts = _Parts()
     client.on_progress = parts
     протокол = draft_protocol(
@@ -285,23 +289,14 @@ def draft_meeting(
         отсъстващи=meeting.absent, on_part=parts.part,
     )
     add_version(session, meeting, ЧЕРНОВА, протокол,
-                warnings=check_protocol(протокол, transcript, glossary=glossary))
+                warnings=check_protocol(протокол, transcript, glossary=glossary),
+                model=getattr(client, "model", None))
     if with_proofread is None:
-        with_proofread = bool(os.environ.get("SEKRETAR_PROOFREAD_MODEL"))
+        with_proofread = (meeting.options or {}).get("proofread", common.proofread)
     if with_proofread:
         enqueue(session, meeting, КОРЕКЦИЯ)
     else:
         meeting.status = "за преглед"
-
-
-def _proofread_client() -> LlmClient:
-    return OpenAICompatClient(
-        base_url=os.environ.get("SEKRETAR_LLM_BASE_URL", "http://127.0.0.1:8888/v1"),
-        model=os.environ["SEKRETAR_PROOFREAD_MODEL"],
-        api_key=os.environ.get("SEKRETAR_LLM_API_KEY"),
-        timeout=float(os.environ.get("SEKRETAR_LLM_TIMEOUT", "3600")),
-        temperature=None,
-    )
 
 
 def proofread_meeting(session: Session, meeting: db.Meeting, client: LlmClient | None = None) -> None:
@@ -313,11 +308,12 @@ def proofread_meeting(session: Session, meeting: db.Meeting, client: LlmClient |
         raise ValueError("Няма чернова за корекция.")
     glossary = glossary_terms(meeting)
     _expect(session, КОРЕКЦИЯ, len(json.dumps(current.data, ensure_ascii=False)))
-    client = client or _load_model(_proofread_client())
+    client = client or _load_model(settings.load().proofread_client())
     client.on_progress = report_progress
     after, review = proofread(client, Протокол.model_validate(current.data), glossary)
     add_version(session, meeting, КОРЕКЦИЯ, after, review=[r.model_dump() for r in review],
-                warnings=check_protocol(after, transcript_of(meeting), glossary=glossary))
+                warnings=check_protocol(after, transcript_of(meeting), glossary=glossary),
+                model=getattr(client, "model", None))
     meeting.status = "за преглед"
 
 

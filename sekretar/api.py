@@ -18,6 +18,7 @@ from urllib.parse import quote
 from pathlib import Path
 from typing import Annotated, Any
 
+import httpx
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
@@ -25,8 +26,10 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from sekretar import db, export, jobs
+from sekretar import db, export, jobs, settings
 from sekretar.checks import check_protocol
+from sekretar.llm import LlmError
+from sekretar.llm.server import ModelServer
 from sekretar.schema import Протокол
 from sekretar.transcript import Transcript
 
@@ -58,8 +61,42 @@ class JobOut(BaseModel):
 class VersionSummary(BaseModel):
     version: int
     kind: str
+    model: str | None = None
     approved: bool
     created_at: datetime
+
+
+class DraftIn(BaseModel):
+    """Избор за новата чернова; без поле — както е за заседанието."""
+
+    proofread: bool | None = None
+
+
+class SettingsIn(BaseModel):
+    base_url: str
+    draft_model: str
+    proofread_model: str
+    proofread: bool
+    asr_device: settings.AsrDevice
+    # None — без промяна, празен — маха запазения ключ.
+    api_key: str | None = None
+
+
+class SettingsOut(BaseModel):
+    """Общите настройки. Ключът никога не се връща — само откъде е."""
+
+    base_url: str
+    draft_model: str
+    proofread_model: str
+    proofread: bool
+    asr_device: settings.AsrDevice
+    key_source: str | None
+    backend: str
+
+
+class ModelOut(BaseModel):
+    id: str
+    loaded: bool | None = None
 
 
 class MeetingOut(BaseModel):
@@ -71,6 +108,7 @@ class MeetingOut(BaseModel):
     present: list[str] | None
     absent: list[str]
     status: str
+    options: dict[str, Any] | None = None
     created_at: datetime
     jobs: list[JobOut]
     versions: list[VersionSummary]
@@ -89,7 +127,7 @@ def _lines(text: str | None) -> list[str]:
 def _meeting_out(m: db.Meeting) -> MeetingOut:
     return MeetingOut(
         id=m.id, organization=m.organization.slug, organization_name=m.organization.name, date=m.date, agenda=m.agenda,
-        present=m.present, absent=m.absent, status=m.status, created_at=m.created_at,
+        present=m.present, absent=m.absent, status=m.status, options=m.options, created_at=m.created_at,
         jobs=[JobOut.model_validate(j, from_attributes=True) for j in m.jobs],
         versions=[VersionSummary.model_validate(v, from_attributes=True) for v in m.versions],
     )
@@ -97,7 +135,7 @@ def _meeting_out(m: db.Meeting) -> MeetingOut:
 
 def _version_out(v: db.ProtocolVersion) -> VersionOut:
     return VersionOut(
-        version=v.version, kind=v.kind, approved=v.approved, created_at=v.created_at,
+        version=v.version, kind=v.kind, model=v.model, approved=v.approved, created_at=v.created_at,
         protocol=Протокол.model_validate(v.data), review=v.review, warnings=v.warnings,
     )
 
@@ -131,6 +169,41 @@ def create_app(
         if meeting is None:
             raise HTTPException(404, "Няма такова заседание.")
         return meeting
+
+    # --- Настройки ---------------------------------------------------------
+
+    def current_settings() -> settings.Settings:
+        try:
+            return settings.load()
+        except ValueError as exc:
+            raise HTTPException(500, str(exc)) from exc
+
+    @app.get("/settings", response_model=SettingsOut)
+    def get_settings() -> SettingsOut:
+        return SettingsOut.model_validate(current_settings(), from_attributes=True)
+
+    @app.put("/settings", response_model=SettingsOut)
+    def save_settings(body: SettingsIn) -> SettingsOut:
+        """Важат за следващите задачи — без рестарт. При нов адрес ключът се въвежда отново."""
+        try:
+            saved = settings.save(**body.model_dump())
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return SettingsOut.model_validate(saved, from_attributes=True)
+
+    @app.get("/settings/models", response_model=list[ModelOut])
+    def list_models() -> list[ModelOut]:
+        """Моделите на сървъра по запазените настройки; служи и за проверка на връзката."""
+        current = current_settings()
+        server = ModelServer(current.base_url, current.api_key, httpx.Client(timeout=15.0))
+        try:
+            return [ModelOut(id=m["id"], loaded=m.get("loaded")) for m in server.list()]
+        except httpx.ConnectError as exc:
+            raise HTTPException(502, f"Няма връзка с {current.base_url} — пуснат ли е Unsloth?") from exc
+        except LlmError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        finally:
+            server.close()
 
     # --- Организации -------------------------------------------------------
 
@@ -168,6 +241,8 @@ def create_app(
         present: Annotated[str | None, Form(description="по едно име на ред")] = None,
         absent: Annotated[str | None, Form()] = None,
         transcript: Annotated[UploadFile | None, File(description="готов транскрипт — без ASR")] = None,
+        proofread: Annotated[bool | None, Form(description="езикова корекция след черновата")] = None,
+        asr_device: Annotated[settings.AsrDevice | None, Form()] = None,
     ) -> MeetingOut:
         org = session.scalar(select(db.Organization).where(db.Organization.slug == organization))
         if org is None:
@@ -184,7 +259,9 @@ def create_app(
             except ValidationError as exc:
                 raise HTTPException(422, f"Транскриптът не е валиден: {exc}") from exc
 
+        chosen = {"proofread": proofread, "asr_device": asr_device}
         meeting = db.Meeting(organization=org, date=date, agenda=points,
+                             options={k: v for k, v in chosen.items() if v is not None},
                              present=_lines(present) or None, absent=_lines(absent), recording_path="")
         session.add(meeting)
         session.flush()
@@ -267,13 +344,15 @@ def create_app(
         })
 
     @app.post("/meetings/{meeting_id}/draft", response_model=JobOut, status_code=202)
-    def redraft(meeting_id: int, session: SessionDep) -> db.Job:
+    def redraft(meeting_id: int, session: SessionDep, body: DraftIn | None = None) -> db.Job:
         """Нова чернова от LLM-а (например след поправка на речника)."""
         meeting = meeting_or_404(session, meeting_id)
         if meeting.transcript is None:
             raise HTTPException(409, "Заседанието още няма транскрипт.")
         if any(v.approved for v in meeting.versions):
             raise HTTPException(409, "Протоколът е одобрен.")
+        if body is not None and body.proofread is not None:
+            meeting.options = {**(meeting.options or {}), "proofread": body.proofread}
         job = jobs.enqueue(session, meeting, jobs.ЧЕРНОВА)
         session.commit()
         return job

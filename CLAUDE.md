@@ -149,6 +149,11 @@ must be in Bulgarian.
   `start.cmd` / `start.sh` (`python -m sekretar.run`) starts API, worker and frontend together, with
   settings from `.env`. Never point the app the user works in at a temporary folder: on
   2026-12-22 a database kept in a scratch directory was wiped with two meetings in it.
+  Settings (`sekretar/settings.py`, 2026-12-23): choice for the meeting (`Meeting.options`:
+  proofread, asr_device) → `data/settings.json` (settings page) → `SEKRETAR_*` → defaults; the
+  worker re-reads them before every job. The Unsloth key is write-only in the API and bound to
+  the address it was entered for (a changed address must never receive the old key). The API
+  has no login — it is for this computer only.
   Only one worker may run (lock file `data/worker.lock`): a second one marks the
   first one's running job as interrupted and competes for the GPU — on 2026-12-20 a
   stray transcription next to Qwen made reading an 18k-token draft input take 24 min.

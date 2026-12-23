@@ -68,6 +68,8 @@ class Meeting(Base):
     absent: Mapped[list[Any]] = mapped_column(default=list)
     recording_path: Mapped[str] = mapped_column(String(1024))
     status: Mapped[str] = mapped_column(String(32), default="качен")
+    # Изборът за това заседание: proofread, asr_device. Липсващото е по общите настройки.
+    options: Mapped[dict[str, Any] | None] = mapped_column(default=None)
     created_at: Mapped[datetime] = mapped_column(default=_now)
 
     organization: Mapped[Organization] = relationship(back_populates="meetings")
@@ -110,6 +112,8 @@ class ProtocolVersion(Base):
     # Списъкът от езиковата корекция (ЗаПреглед) и предупрежденията от checks.
     review: Mapped[list[Any]] = mapped_column(default=list)
     warnings: Mapped[list[Any]] = mapped_column(default=list)
+    # Моделът, който е написал версията; None за редакция на човек и за стари версии.
+    model: Mapped[str | None] = mapped_column(String(255), default=None)
     approved: Mapped[bool] = mapped_column(default=False)
     approved_at: Mapped[datetime | None] = mapped_column(default=None)
     created_at: Mapped[datetime] = mapped_column(default=_now)

@@ -191,3 +191,17 @@ button.edit-para:hover:not(:disabled) { color: var(--accent); }
 @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
 .job-progress.compact { margin-top: 0.35rem; max-width: 22rem; font-size: 0.85rem; }
 .job-progress.compact .bar { height: 5px; }
+
+/* Настройки */
+.settings-link { color: white; margin-left: auto; text-decoration: none; }
+.settings-link:hover { text-decoration: underline; }
+.form label.check { flex-direction: row; align-items: center; font-weight: normal; }
+.settings-check { display: flex; align-items: center; gap: 0.7rem; flex-wrap: wrap; }
+.connection.ok { color: var(--ok); }
+.connection.bad { color: var(--bad); }
+.connection.saved { margin-left: 0.7rem; }
+.processing summary { cursor: pointer; font-weight: 500; }
+.processing label { margin-top: 0.6rem; }
+.dialog { margin: auto; max-width: 30rem; color: var(--ink); }
+.dialog::backdrop { background: rgb(0 0 0 / 0.35); }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.8rem; }

@@ -1,13 +1,16 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { api, type Meeting, type Organization } from './api'
+import { api, ASR_DEVICES, type Meeting, type Organization, type Settings } from './api'
 
 export function NewMeetingForm({ onCreated }: { onCreated: (m: Meeting) => void }) {
   const [orgs, setOrgs] = useState<Organization[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
+  const [defaults, setDefaults] = useState<Settings | null>(null)
 
   useEffect(() => {
     api.organizations().then(setOrgs, (e: Error) => setError(e.message))
+    // Без тях секцията не се показва и важат общите настройки на сървъра.
+    api.settings().then(setDefaults, () => undefined)
   }, [])
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
@@ -15,6 +18,8 @@ export function NewMeetingForm({ onCreated }: { onCreated: (m: Meeting) => void 
     const form = new FormData(event.currentTarget)
     const transcript = form.get('transcript')
     if (transcript instanceof File && transcript.size === 0) form.delete('transcript')
+    // Неотметната отметка не влиза във формата, а трябва да се изпрати като „не“.
+    if (defaults) form.set('proofread', String(form.has('proofread')))
     setSending(true)
     setError(null)
     try {
@@ -69,6 +74,21 @@ export function NewMeetingForm({ onCreated }: { onCreated: (m: Meeting) => void 
         Готов транскрипт <span className="hint">— по желание; без него записът минава през разпознаване на реч</span>
         <input type="file" name="transcript" accept=".json,application/json" />
       </label>
+      {defaults && (
+        <details className="processing">
+          <summary>Настройки на обработката</summary>
+          <label className="check">
+            <input type="checkbox" name="proofread" defaultChecked={defaults.proofread} />
+            Езикова корекция след черновата <span className="hint">— при дълги заседания е бавна</span>
+          </label>
+          <label>
+            Разпознаване на речта
+            <select name="asr_device" defaultValue={defaults.asr_device}>
+              {ASR_DEVICES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          </label>
+        </details>
+      )}
       {error && <p className="error">{error}</p>}
       <button className="primary" disabled={sending}>
         {sending ? 'Качване…' : 'Качи и започни обработката'}

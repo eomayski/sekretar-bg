@@ -73,9 +73,43 @@ export interface Job {
   finished_at: string | null
 }
 
+export type AsrDevice = 'auto' | 'cuda' | 'cpu'
+
+export const ASR_DEVICES: [AsrDevice, string][] = [
+  ['auto', 'автоматично'],
+  ['cuda', 'на видеокартата (бързо)'],
+  ['cpu', 'на процесора (бавно, картата остава свободна)'],
+]
+
+/** Изборът за заседанието; липсващото е по общите настройки. */
+export interface MeetingOptions {
+  proofread?: boolean
+  asr_device?: AsrDevice
+}
+
+/** Общите настройки (sekretar/settings.py). Ключът не се връща — само откъде е. */
+export interface Settings {
+  base_url: string
+  draft_model: string
+  proofread_model: string
+  proofread: boolean
+  asr_device: AsrDevice
+  key_source: string | null
+  backend: string
+}
+
+/** api_key: null — без промяна, празен — маха записания. */
+export type SettingsIn = Omit<Settings, 'key_source' | 'backend'> & { api_key: string | null }
+
+export interface ServerModel {
+  id: string
+  loaded: boolean | null
+}
+
 export interface VersionSummary {
   version: number
   kind: string
+  model: string | null
   approved: boolean
   created_at: string
 }
@@ -95,6 +129,7 @@ export interface Meeting {
   present: string[] | null
   absent: string[]
   status: string
+  options: MeetingOptions | null
   created_at: string
   jobs: Job[]
   versions: VersionSummary[]
@@ -169,6 +204,9 @@ const json = (method: string, body: unknown): RequestInit => ({
 })
 
 export const api = {
+  settings: () => request<Settings>('/settings'),
+  saveSettings: (settings: SettingsIn) => request<Settings>('/settings', json('PUT', settings)),
+  serverModels: () => request<ServerModel[]>('/settings/models'),
   organizations: () => request<Organization[]>('/organizations'),
   createOrganization: (org: Omit<Organization, 'id'>) =>
     request<Organization>('/organizations', json('POST', org)),
@@ -184,7 +222,8 @@ export const api = {
     request<Version>(`/meetings/${id}/protocol`, json('PUT', protocol)),
   approve: (id: number, version: number) =>
     request<Version>(`/meetings/${id}/protocol/${version}/approve`, { method: 'POST' }),
-  redraft: (id: number) => request<Job>(`/meetings/${id}/draft`, { method: 'POST' }),
+  redraft: (id: number, proofread: boolean | null) =>
+    request<Job>(`/meetings/${id}/draft`, json('POST', { proofread })),
   retry: (jobId: number) => request<Job>(`/jobs/${jobId}/retry`, { method: 'POST' }),
 }
 

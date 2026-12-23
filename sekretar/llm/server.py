@@ -33,16 +33,24 @@ class ModelServer:
         self._http = http_client or httpx.Client(timeout=httpx.Timeout(900.0, connect=10.0))
         self._http.headers.update(headers)
 
-    def _models(self) -> list[dict[str, Any]] | None:
-        """Изтеглените модели; None, ако сървърът не управлява зареждането."""
+    def list(self) -> list[dict[str, Any]]:
+        """Моделите на сървъра (в Unsloth — изтеглените)."""
         try:
             response = self._http.get(f"{self.base_url}/models")
             response.raise_for_status()
-            models = response.json()["data"]
+            return response.json()["data"]
         except httpx.ConnectError:
             raise
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in (401, 403):
+                raise LlmError("Сървърът за модели отказа достъп — проверете ключа.") from exc
+            raise LlmError(f"Сървърът за модели върна {exc.response.status_code}.") from exc
         except (httpx.HTTPError, KeyError, ValueError) as exc:
             raise LlmError(f"Сървърът за модели не отговаря както се очаква: {exc}") from exc
+
+    def _models(self) -> list[dict[str, Any]] | None:
+        """Изтеглените модели; None, ако сървърът не управлява зареждането."""
+        models = self.list()
         return models if any("loaded" in m for m in models) else None
 
     def _post(self, action: str, body: dict[str, Any]) -> str:
@@ -115,12 +123,9 @@ def load_for(client: OpenAICompatClient) -> None:
         server.close()
 
 
-def free_gpu() -> None:
+def free_gpu(base_url: str, api_key: str | None = None) -> None:
     """Освобождава видеокартата от локалния LLM (преди разпознаването на речта)."""
-    server = ModelServer(
-        os.environ.get("SEKRETAR_LLM_BASE_URL", "http://127.0.0.1:8888/v1"),
-        os.environ.get("SEKRETAR_LLM_API_KEY"),
-    )
+    server = ModelServer(base_url, api_key)
     try:
         server.free()
     finally:

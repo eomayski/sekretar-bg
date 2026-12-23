@@ -5,7 +5,7 @@ import json
 import httpx
 import pytest
 
-from sekretar import jobs
+from sekretar import jobs, settings
 from sekretar.llm import LlmError, OpenAICompatClient
 from sekretar.llm.server import ModelServer
 
@@ -120,12 +120,15 @@ def test_картата_се_освобождава_преди_разпозна�
         order.append("разпознаване")
         raise RuntimeError("стига толкова")
 
-    monkeypatch.setattr(jobs, "free_gpu", lambda: order.append("освобождаване"))
+    monkeypatch.setattr(jobs, "free_gpu", lambda *a: order.append("освобождаване"))
     monkeypatch.setattr("sekretar.transcribe.transcribe_apart", stop)
-    meeting = type("M", (), {"recording_path": "x.mp4"})()
-    for device, expected in (("cuda", ["освобождаване", "разпознаване"]), ("cpu", ["разпознаване"])):
+    both, only = ["освобождаване", "разпознаване"], ["разпознаване"]
+    # Изборът за заседанието е пред общата настройка.
+    for common, options, expected in (("cuda", None, both), ("cpu", None, only),
+                                      ("cuda", {"asr_device": "cpu"}, only), ("cpu", {"asr_device": "cuda"}, both)):
         order.clear()
-        monkeypatch.setenv("SEKRETAR_ASR_DEVICE", device)
+        monkeypatch.setenv("SEKRETAR_ASR_DEVICE", common)
+        meeting = type("M", (), {"recording_path": "x.mp4", "options": options})()
         with pytest.raises(RuntimeError):
             jobs.transcribe_meeting(None, meeting)
         assert order == expected
@@ -136,5 +139,5 @@ def test_черновата_и_корекцията_зареждат_своя_м
     monkeypatch.setattr(jobs, "load_for", lambda client: loaded.append(client.model))
     monkeypatch.setenv("SEKRETAR_PROOFREAD_MODEL", "gemma")
     jobs._load_model(OpenAICompatClient("http://x/v1", "qwen"))
-    jobs._load_model(jobs._proofread_client())
+    jobs._load_model(settings.load().proofread_client())
     assert loaded == ["qwen", "gemma"]

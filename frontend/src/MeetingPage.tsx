@@ -14,6 +14,7 @@ import {
 import { ProtocolEditor, type Update } from './ProtocolEditor'
 import { JobProgress } from './JobProgress'
 import { isUnknownVoice, statementId, textField } from './protocol'
+import { RedraftDialog } from './RedraftDialog'
 import { ReviewPanel } from './ReviewPanel'
 import { StatusBadge } from './StatusBadge'
 import { formatTime, parseTime } from './time'
@@ -27,6 +28,7 @@ export function MeetingPage({ id }: { id: number }) {
   const [transcript, setTranscript] = useState<Transcript | null>(null)
   const [version, setVersion] = useState<Version | null>(null)
   const [draft, setDraft] = useState<Протокол | null>(null)
+  const [redrafting, setRedrafting] = useState(false)
   const [review, setReview] = useState<ЗаПреглед[]>([])
   const [dirty, setDirty] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -286,15 +288,9 @@ export function MeetingPage({ id }: { id: number }) {
     }
   }
 
-  const redraft = async () => {
-    if (!meeting) return
-    if (!window.confirm('Да се състави нова чернова от записа? Текущите версии остават в историята.')) return
-    try {
-      await api.redraft(meeting.id)
-      setMeeting(await api.meeting(meeting.id))
-    } catch (e) {
-      fail(e)
-    }
+  const redraftStarted = () => {
+    setRedrafting(false)
+    api.meeting(id).then(setMeeting).catch(fail)
   }
 
   const changeVersion = async (number: number) => {
@@ -320,7 +316,7 @@ export function MeetingPage({ id }: { id: number }) {
         <StatusBadge status={meeting.status} />
         <div className="spacer" />
         {meeting.versions.length > 0 && version && (
-          <select value={version.version} onChange={(e) => changeVersion(Number(e.target.value))}>
+          <select value={version.version} title={version.model ? `Модел: ${version.model}` : undefined} onChange={(e) => changeVersion(Number(e.target.value))}>
             {meeting.versions.map((v) => (
               <option key={v.version} value={v.version}>
                 версия {v.version} — {KIND_LABEL[v.kind] ?? v.kind}
@@ -331,7 +327,7 @@ export function MeetingPage({ id }: { id: number }) {
         )}
         {!approved && (draft || transcript) && (
           <>
-            {transcript && <button onClick={redraft} disabled={busy}>Нова чернова</button>}
+            {transcript && <button onClick={() => setRedrafting(true)} disabled={busy}>Нова чернова</button>}
             <button className="primary" onClick={save} disabled={!unsaved || saving}>
               {saving ? 'Запазване…' : unsaved ? 'Запази' : 'Запазено'}
             </button>
@@ -343,6 +339,7 @@ export function MeetingPage({ id }: { id: number }) {
           </>
         )}
       </div>
+      {redrafting && <RedraftDialog meeting={meeting} onClose={() => setRedrafting(false)} onStarted={redraftStarted} />}
       {error && <p className="error bar-error" onClick={() => setError(null)}>{error}</p>}
       {failedJob && meeting.status === 'грешка' && (
         <p className="error bar-error">
