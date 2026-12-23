@@ -2,14 +2,17 @@
 
 ``python -m sekretar.run`` (``start.cmd`` под Windows, ``start.sh`` под Linux) — спира се с Ctrl+C.
 Настройките ``SEKRETAR_*`` се четат от ``.env`` в папката на проекта; вече
-зададените в средата имат предимство. Услуга, чийто порт е зает, се прескача —
-вероятно вече върви. Ако една услуга спре, другите продължават: чернова от
-половин час не бива да се губи заради фронтенда.
+зададените в средата имат предимство. Ако старо копие още върви, не се пуска нищо:
+нов фронтенд към старо API дава объркващи грешки („Not Found“). Ако една услуга
+спре по-късно, другите продължават: чернова от половин час не бива да се губи
+заради фронтенда.
 """
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -19,6 +22,8 @@ import threading
 import time
 import webbrowser
 from pathlib import Path
+
+from sekretar.worker import single_instance
 
 ROOT = Path(__file__).resolve().parent.parent
 API_PORT = 8000
@@ -52,6 +57,66 @@ def port_taken(port: int) -> bool:
     return False
 
 
+# Процесите на приложението: пускането, API-то, работникът и фронтендът.
+_OURS_RE = re.compile(
+    r"-m\s+sekretar\.(run|worker)\b|-m\s+uvicorn\s+sekretar\.api\b|frontend[\\/]node_modules[\\/].*\bvite\b"
+)
+
+
+def _processes() -> dict[int, tuple[int, str]]:
+    """Всички процеси: номер → (родител, команда). Празно, ако системата не ги даде."""
+    try:
+        if os.name == "nt":
+            script = (
+                "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-CimInstance Win32_Process | "
+                "Select-Object ProcessId,ParentProcessId,CommandLine | ConvertTo-Json -Compress"
+            )
+            answer = subprocess.run(["powershell", "-NoProfile", "-Command", script],
+                                    capture_output=True, encoding="utf-8", errors="replace", timeout=30)
+            return {p["ProcessId"]: (p["ParentProcessId"], p["CommandLine"] or "") for p in json.loads(answer.stdout)}
+        answer = subprocess.run(["ps", "-eo", "pid=,ppid=,args="], capture_output=True, text=True, timeout=30)
+        rows = (line.split(None, 2) for line in answer.stdout.splitlines())
+        return {int(r[0]): (int(r[1]), r[2]) for r in rows if len(r) == 3}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}
+
+
+def old_instances(processes: dict[int, tuple[int, str]], me: int) -> list[int]:
+    """Най-горните процеси на вече пуснато приложение, без текущото пускане."""
+    mine = set()
+    pid = me
+    while pid in processes and pid not in mine:
+        mine.add(pid)
+        pid = processes[pid][0]
+    ours = {p for p, (_, command) in processes.items() if p not in mine and _OURS_RE.search(command)}
+    return sorted(p for p in ours if processes[p][0] not in ours)
+
+
+def already_running(env: dict[str, str]) -> str | None:
+    """Съобщение защо приложението не може да се пусне; None, ако всичко е свободно."""
+    taken = [f"{name} (порт {port})" for name, port in (("API", API_PORT), ("фронтенд", FRONTEND_PORT))
+             if port_taken(port)]
+    lock = single_instance(ROOT / env.get("SEKRETAR_WORKER_LOCK", "data/worker.lock"))
+    if lock is None:
+        taken.append("работник")
+    else:
+        lock.close()  # освобождава го за работника, който предстои да се пусне
+    if not taken:
+        return None
+    lines = [f"Не пускам нищо — вече върви: {', '.join(taken)}."]
+    if old := old_instances(_processes(), os.getpid()):
+        command = "taskkill /T /F /PID" if os.name == "nt" else "kill"
+        lines += [
+            "Това е по-рано пуснато копие на приложението. Спрете го с Ctrl+C в неговия прозорец",
+            "или, ако не го намирате, с командата (прекъсва и започнатата задача):",
+            *(f"    {command} {pid}" for pid in old),
+            "След това пуснете отново.",
+        ]
+    else:
+        lines.append("Не е копие на приложението, а друга програма. Затворете я и пуснете отново.")
+    return "\n".join(lines)
+
+
 def _forward(name: str, process: subprocess.Popen[str]) -> None:
     for line in process.stdout:
         print(f"[{name}] {line.rstrip()}", flush=True)
@@ -81,18 +146,18 @@ def main() -> int:
     sys.stdout.reconfigure(encoding="utf-8")
     env = {**read_env(ROOT / ".env"), **os.environ, "PYTHONUNBUFFERED": "1", "PYTHONUTF8": "1"}
 
-    commands: list[tuple[str, list[str], Path]] = []
-    if port_taken(API_PORT):
-        print(f"API: порт {API_PORT} е зает — вероятно вече върви.")
-    else:
-        commands.append(("api", [sys.executable, "-m", "uvicorn", "sekretar.api:app", "--port", str(API_PORT)], ROOT))
-    commands.append(("работник", [sys.executable, "-m", "sekretar.worker"], ROOT))
+    if (reason := already_running(env)) is not None:
+        print(reason, flush=True)
+        return 1
+
+    commands: list[tuple[str, list[str], Path]] = [
+        ("api", [sys.executable, "-m", "uvicorn", "sekretar.api:app", "--port", str(API_PORT)], ROOT),
+        ("работник", [sys.executable, "-m", "sekretar.worker"], ROOT),
+    ]
     # vite директно през node — npm.cmd пита „Terminate batch job?“ при Ctrl+C.
     vite = ROOT / "frontend" / "node_modules" / "vite" / "bin" / "vite.js"
     node = shutil.which("node")
-    if port_taken(FRONTEND_PORT):
-        print(f"Фронтенд: порт {FRONTEND_PORT} е зает — вероятно вече върви.")
-    elif node is None or not vite.exists():
+    if node is None or not vite.exists():
         print("Фронтенд: липсва — инсталирайте Node.js и пуснете „npm install“ в папка frontend.")
     else:
         commands.append(("фронтенд", [node, str(vite), "--port", str(FRONTEND_PORT), "--strictPort"], ROOT / "frontend"))
