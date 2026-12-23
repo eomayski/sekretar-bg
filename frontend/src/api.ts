@@ -128,6 +128,7 @@ export interface Meeting {
   agenda: string[]
   present: string[] | null
   absent: string[]
+  members: string[]
   status: string
   options: MeetingOptions | null
   created_at: string
@@ -140,7 +141,12 @@ export interface Organization {
   slug: string
   name: string
   glossary: string
+  members: string[]
+  /** Имената с гласов отпечатък. */
+  voiceprints: string[]
 }
+
+export type OrganizationIn = Omit<Organization, 'id' | 'voiceprints'>
 
 export interface Word {
   word: string
@@ -208,8 +214,9 @@ export const api = {
   saveSettings: (settings: SettingsIn) => request<Settings>('/settings', json('PUT', settings)),
   serverModels: () => request<ServerModel[]>('/settings/models'),
   organizations: () => request<Organization[]>('/organizations'),
-  createOrganization: (org: Omit<Organization, 'id'>) =>
-    request<Organization>('/organizations', json('POST', org)),
+  createOrganization: (org: OrganizationIn) => request<Organization>('/organizations', json('POST', org)),
+  updateOrganization: (org: OrganizationIn) =>
+    request<Organization>(`/organizations/${org.slug}`, json('PUT', org)),
   meetings: () => request<Meeting[]>('/meetings'),
   meeting: (id: number) => request<Meeting>(`/meetings/${id}`),
   createMeeting: (form: FormData) => request<Meeting>('/meetings', { method: 'POST', body: form }),

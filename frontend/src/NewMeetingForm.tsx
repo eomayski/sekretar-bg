@@ -1,10 +1,14 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { api, ASR_DEVICES, type Meeting, type Organization, type Settings } from './api'
+import { AttendanceField, type Attendance } from './AttendanceField'
+import { OrganizationForm } from './OrganizationsPage'
 
 export function NewMeetingForm({ onCreated }: { onCreated: (m: Meeting) => void }) {
   const [orgs, setOrgs] = useState<Organization[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
+  const [slug, setSlug] = useState<string | null>(null)
+  const [attendance, setAttendance] = useState<Attendance>({})
   const [defaults, setDefaults] = useState<Settings | null>(null)
 
   useEffect(() => {
@@ -13,6 +17,9 @@ export function NewMeetingForm({ onCreated }: { onCreated: (m: Meeting) => void 
     api.settings().then(setDefaults, () => undefined)
   }, [])
 
+  const org = orgs?.find((o) => o.slug === slug) ?? orgs?.[0]
+  const members = org?.members ?? []
+
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     const form = new FormData(event.currentTarget)
@@ -20,6 +27,19 @@ export function NewMeetingForm({ onCreated }: { onCreated: (m: Meeting) => void 
     if (transcript instanceof File && transcript.size === 0) form.delete('transcript')
     // Неотметната отметка не влиза във формата, а трябва да се изпрати като „не“.
     if (defaults) form.set('proofread', String(form.has('proofread')))
+    if (members.length > 0) {
+      const marked = (state: string) => members.filter((m) => attendance[m] === state)
+      const [present, absent] = [marked('присъства'), marked('отсъства')]
+      const others = String(form.get('others') ?? '').trim()
+      form.delete('others')
+      members.forEach((_, i) => form.delete(`attendance-${i}`))
+      if ((present.length + absent.length > 0 || others) && present.length + absent.length < members.length) {
+        setError('Отбележете за всеки член дали присъства, или изчистете присъствието.')
+        return
+      }
+      form.set('present', [...present, others].filter(Boolean).join('\n'))
+      form.set('absent', absent.join('\n'))
+    }
     setSending(true)
     setError(null)
     try {
@@ -32,7 +52,7 @@ export function NewMeetingForm({ onCreated }: { onCreated: (m: Meeting) => void 
   }
 
   if (orgs !== null && orgs.length === 0) {
-    return <NewOrganizationForm onCreated={(org) => setOrgs([org])} />
+    return <OrganizationForm title="Първо добавете организация" onSaved={(o) => setOrgs([o])} />
   }
 
   return (
@@ -40,13 +60,22 @@ export function NewMeetingForm({ onCreated }: { onCreated: (m: Meeting) => void 
       <h2>Ново заседание</h2>
       <label>
         Организация
-        <select name="organization" required>
+        <select
+          name="organization"
+          required
+          value={org?.slug}
+          onChange={(e) => {
+            setSlug(e.target.value)
+            setAttendance({})
+          }}
+        >
           {orgs?.map((o) => (
             <option key={o.id} value={o.slug}>
               {o.name}
             </option>
           ))}
         </select>
+        <a className="small" href="#/organizations/new">Нова организация</a>
       </label>
       <label>
         Дата
@@ -56,7 +85,15 @@ export function NewMeetingForm({ onCreated }: { onCreated: (m: Meeting) => void 
         Дневен ред <span className="hint">— по една точка на ред</span>
         <textarea name="agenda" rows={6} required />
       </label>
-      <div className="two">
+      {members.length > 0 ? (
+        <>
+          <AttendanceField members={members} value={attendance} onChange={setAttendance} />
+          <label>
+            Други присъстващи <span className="hint">— извън членовете, по едно име на ред</span>
+            <textarea name="others" rows={2} />
+          </label>
+        </>
+      ) : <div className="two">
         <label>
           Присъстващи <span className="hint">— от проверката на кворума, по едно име на ред</span>
           <textarea name="present" rows={5} />
@@ -65,7 +102,7 @@ export function NewMeetingForm({ onCreated }: { onCreated: (m: Meeting) => void 
           Отсъстващи
           <textarea name="absent" rows={5} />
         </label>
-      </div>
+      </div>}
       <label>
         Запис (аудио или видео)
         <input type="file" name="recording" accept="audio/*,video/*" required />
@@ -93,46 +130,6 @@ export function NewMeetingForm({ onCreated }: { onCreated: (m: Meeting) => void 
       <button className="primary" disabled={sending}>
         {sending ? 'Качване…' : 'Качи и започни обработката'}
       </button>
-    </form>
-  )
-}
-
-function NewOrganizationForm({ onCreated }: { onCreated: (org: Organization) => void }) {
-  const [error, setError] = useState<string | null>(null)
-
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    const form = new FormData(event.currentTarget)
-    try {
-      onCreated(
-        await api.createOrganization({
-          slug: String(form.get('slug')),
-          name: String(form.get('name')),
-          glossary: String(form.get('glossary') ?? ''),
-        }),
-      )
-    } catch (e) {
-      setError((e as Error).message)
-    }
-  }
-
-  return (
-    <form className="card form" onSubmit={submit}>
-      <h2>Първо добавете организация</h2>
-      <label>
-        Наименование
-        <input name="name" required placeholder="Общински съвет – Пловдив" />
-      </label>
-      <label>
-        Кратко име <span className="hint">— латиница, за файловете (напр. гласовите отпечатъци)</span>
-        <input name="slug" required pattern="[a-z0-9-]+" placeholder="os-plovdiv" />
-      </label>
-      <label>
-        Речник <span className="hint">— „правилно | грешно1, грешно2“, по един термин на ред</span>
-        <textarea name="glossary" rows={6} />
-      </label>
-      {error && <p className="error">{error}</p>}
-      <button className="primary">Добави</button>
     </form>
   )
 }

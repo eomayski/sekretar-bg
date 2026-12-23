@@ -116,7 +116,7 @@ export function MeetingPage({ id }: { id: number }) {
   const readOnly = approved
 
   const names = useMemo(() => {
-    const set = new Set<string>([...(meeting?.present ?? []), ...(meeting?.absent ?? []), ...(draft?.присъстващи ?? [])])
+    const set = new Set<string>([...(meeting?.members ?? []), ...(meeting?.present ?? []), ...(meeting?.absent ?? []), ...(draft?.присъстващи ?? [])])
     return [...set]
   }, [meeting, draft])
 

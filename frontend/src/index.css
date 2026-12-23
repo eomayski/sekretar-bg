@@ -193,8 +193,9 @@ button.edit-para:hover:not(:disabled) { color: var(--accent); }
 .job-progress.compact .bar { height: 5px; }
 
 /* Настройки */
-.settings-link { color: white; margin-left: auto; text-decoration: none; }
-.settings-link:hover { text-decoration: underline; }
+.topnav { margin-left: auto; display: flex; gap: 1.2rem; }
+.topnav a { color: white; text-decoration: none; }
+.topnav a:hover { text-decoration: underline; }
 .form label.check { flex-direction: row; align-items: center; font-weight: normal; }
 .settings-check { display: flex; align-items: center; gap: 0.7rem; flex-wrap: wrap; }
 .connection.ok { color: var(--ok); }
@@ -205,3 +206,13 @@ button.edit-para:hover:not(:disabled) { color: var(--accent); }
 .dialog { margin: auto; max-width: 30rem; color: var(--ink); }
 .dialog::backdrop { background: rgb(0 0 0 / 0.35); }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.8rem; }
+
+/* Организации и присъствие */
+ul.members { columns: 3 14rem; margin: 0; padding: 0; list-style: none; }
+.members li { margin: 0.15rem 0; }
+.members .badge { margin-left: 0.4rem; font-size: 0.7rem; }
+.attendance { border: 1px solid var(--line); border-radius: 6px; padding: 0.5rem 0.8rem; margin: 0; }
+.attendance legend { font-weight: 500; }
+.attendance-tools { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; margin-bottom: 0.4rem; }
+.attendance-row { display: grid; grid-template-columns: 1fr auto auto; gap: 1.2rem; padding: 0.15rem 0; }
+.attendance-row:hover { background: var(--bg); }

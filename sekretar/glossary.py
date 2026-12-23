@@ -75,6 +75,12 @@ def parse_glossary(text: str) -> Речник:
     return Речник(термини=термини)
 
 
+def with_names(речник: Речник, имена: list[str]) -> Речник:
+    """Речникът с добавени имена (членовете на органа), които още не са в него."""
+    have = set(речник.terms())
+    return Речник(термини=[*речник.термини, *(Термин(термин=n) for n in имена if n not in have)])
+
+
 def load_glossary(path: str | Path) -> Речник:
     """Зарежда речник от UTF-8 текстов файл."""
     return parse_glossary(Path(path).read_text(encoding="utf-8"))

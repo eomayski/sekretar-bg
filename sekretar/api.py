@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -34,6 +35,8 @@ from sekretar.schema import Протокол
 from sekretar.transcript import Transcript
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+# Краткото име става име на файл (гласовите отпечатъци).
+_SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 _SUFFIX_RE = re.compile(r"^\.[A-Za-z0-9]{1,5}$")
 
 
@@ -41,10 +44,15 @@ class OrganizationIn(BaseModel):
     slug: str
     name: str
     glossary: str = ""
+    # При редакция None оставя членовете без промяна.
+    members: list[str] | None = None
 
 
 class OrganizationOut(OrganizationIn):
     id: int
+    members: list[str] = []
+    # Имената с гласов отпечатък (самите отпечатъци не се връщат).
+    voiceprints: list[str] = []
 
 
 class JobOut(BaseModel):
@@ -107,6 +115,7 @@ class MeetingOut(BaseModel):
     agenda: list[str]
     present: list[str] | None
     absent: list[str]
+    members: list[str] = []
     status: str
     options: dict[str, Any] | None = None
     created_at: datetime
@@ -124,10 +133,25 @@ def _lines(text: str | None) -> list[str]:
     return [line.strip() for line in (text or "").splitlines() if line.strip()]
 
 
+def _names(names: list[str]) -> list[str]:
+    """Имената без празни редове, излишни интервали и повторения."""
+    return list(dict.fromkeys(n for name in names if (n := " ".join(name.split()))))
+
+
+def _organization_out(org: db.Organization) -> OrganizationOut:
+    path = jobs.voiceprints_path(org.slug)
+    try:
+        voices = list(json.loads(path.read_text(encoding="utf-8"))) if path.exists() else []
+    except (OSError, ValueError):  # повредена библиотека не бива да спира страницата
+        voices = []
+    return OrganizationOut(id=org.id, slug=org.slug, name=org.name, glossary=org.glossary,
+                           members=org.members or [], voiceprints=voices)
+
+
 def _meeting_out(m: db.Meeting) -> MeetingOut:
     return MeetingOut(
         id=m.id, organization=m.organization.slug, organization_name=m.organization.name, date=m.date, agenda=m.agenda,
-        present=m.present, absent=m.absent, status=m.status, options=m.options, created_at=m.created_at,
+        present=m.present, absent=m.absent, members=m.organization.members or [], status=m.status, options=m.options, created_at=m.created_at,
         jobs=[JobOut.model_validate(j, from_attributes=True) for j in m.jobs],
         versions=[VersionSummary.model_validate(v, from_attributes=True) for v in m.versions],
     )
@@ -208,26 +232,35 @@ def create_app(
     # --- Организации -------------------------------------------------------
 
     @app.post("/organizations", response_model=OrganizationOut, status_code=201)
-    def create_organization(body: OrganizationIn, session: SessionDep) -> db.Organization:
+    def create_organization(body: OrganizationIn, session: SessionDep) -> OrganizationOut:
+        if not _SLUG_RE.fullmatch(body.slug):
+            raise HTTPException(422, "Краткото име е от малки латински букви, цифри и тире.")
+        if not body.name.strip():
+            raise HTTPException(422, "Наименованието е празно.")
         if session.scalar(select(db.Organization).where(db.Organization.slug == body.slug)):
             raise HTTPException(409, f"Организация „{body.slug}“ вече съществува.")
-        org = db.Organization(**body.model_dump())
+        org = db.Organization(slug=body.slug, name=body.name.strip(), glossary=body.glossary,
+                              members=_names(body.members or []))
         session.add(org)
         session.commit()
-        return org
+        return _organization_out(org)
 
     @app.get("/organizations", response_model=list[OrganizationOut])
-    def list_organizations(session: SessionDep) -> list[db.Organization]:
-        return list(session.scalars(select(db.Organization).order_by(db.Organization.id)))
+    def list_organizations(session: SessionDep) -> list[OrganizationOut]:
+        return [_organization_out(o) for o in session.scalars(select(db.Organization).order_by(db.Organization.id))]
 
     @app.put("/organizations/{slug}", response_model=OrganizationOut)
-    def update_organization(slug: str, body: OrganizationIn, session: SessionDep) -> db.Organization:
+    def update_organization(slug: str, body: OrganizationIn, session: SessionDep) -> OrganizationOut:
         org = session.scalar(select(db.Organization).where(db.Organization.slug == slug))
         if org is None:
             raise HTTPException(404, "Няма такава организация.")
-        org.name, org.glossary = body.name, body.glossary
+        if not body.name.strip():
+            raise HTTPException(422, "Наименованието е празно.")
+        org.name, org.glossary = body.name.strip(), body.glossary
+        if body.members is not None:
+            org.members = _names(body.members)
         session.commit()
-        return org
+        return _organization_out(org)
 
     # --- Заседания ---------------------------------------------------------
 

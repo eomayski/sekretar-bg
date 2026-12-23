@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from sekretar import db, settings
 from sekretar.checks import check_protocol
-from sekretar.glossary import apply_glossary, parse_glossary
+from sekretar.glossary import Речник, apply_glossary, parse_glossary, with_names
 from sekretar.llm import LlmClient, OpenAICompatClient
 from sekretar.llm.server import free_gpu, load_for
 from sekretar.schema import Протокол
@@ -207,8 +207,17 @@ def transcript_of(meeting: db.Meeting) -> Transcript:
     return Transcript.model_validate(meeting.transcript.data)
 
 
+def glossary_of(organization: db.Organization) -> Речник:
+    """Речникът на организацията заедно с имената на членовете."""
+    return with_names(parse_glossary(organization.glossary), organization.members or [])
+
+
 def glossary_terms(meeting: db.Meeting) -> list[str]:
-    return parse_glossary(meeting.organization.glossary).terms()
+    return glossary_of(meeting.organization).terms()
+
+
+def voiceprints_path(slug: str) -> Path:
+    return Path(os.environ.get("SEKRETAR_VOICEPRINTS_DIR", "data/voiceprints")) / f"{slug}.json"
 
 
 # --- Стъпки ---------------------------------------------------------------
@@ -228,11 +237,9 @@ def transcribe_meeting(session: Session, meeting: db.Meeting) -> None:
         meeting.recording_path, os.environ.get("SEKRETAR_BGMASR_DIR", "bgmasr"),
         device=None if device == "auto" else device,
     )
-    apply_glossary(result, parse_glossary(meeting.organization.glossary))
+    apply_glossary(result, glossary_of(meeting.organization))
     identification: list[dict] = []
-    library = Path(os.environ.get("SEKRETAR_VOICEPRINTS_DIR", "data/voiceprints")) / (
-        f"{meeting.organization.slug}.json"
-    )
+    library = voiceprints_path(meeting.organization.slug)
     if library.exists():
         from sekretar.voiceprints import Embedder, identify, load_library, relabel
 

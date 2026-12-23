@@ -51,6 +51,8 @@ class Organization(Base):
     slug: Mapped[str] = mapped_column(String(64), unique=True)
     name: Mapped[str] = mapped_column(String(255))
     glossary: Mapped[str] = mapped_column(Text, default="")
+    # Имената на членовете — за кворума, речника и подсказките в редактора.
+    members: Mapped[list[Any] | None] = mapped_column(default=None)
 
     meetings: Mapped[list[Meeting]] = relationship(back_populates="organization")
 

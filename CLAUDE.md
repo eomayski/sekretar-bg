@@ -154,6 +154,9 @@ must be in Bulgarian.
   worker re-reads them before every job. The Unsloth key is write-only in the API and bound to
   the address it was entered for (a changed address must never receive the old key). The API
   has no login — it is for this computer only.
+  Members live in `Organization.members` (names only): they feed the attendance list of a new
+  meeting (nothing is pre-marked — attendance is legally significant), the glossary and the
+  name suggestions. Misheard variants of a name still go in the glossary („име | грешно“).
   Only one worker may run (lock file `data/worker.lock`): a second one marks the
   first one's running job as interrupted and competes for the GPU — on 2026-12-20 a
   stray transcription next to Qwen made reading an 18k-token draft input take 24 min.
