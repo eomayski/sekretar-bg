@@ -111,6 +111,21 @@ must be in Bulgarian.
    - Anti-hallucination rules in the prompt: only record what was said/adopted; if
      something is unclear, mark it "не е ясно от записа" instead of inventing; every
      decision must be traceable to an actual utterance in the transcript.
+   - **Two kinds of protocol, chosen per organization** (2026-12-23,
+     `Organization.protocol_kind`): `резюме` (everything above) and `стенографски`
+     (`sekretar/verbatim.py`) — direct speech, lightly edited. The official protocols of both
+     САС and ВАдвС are verbatim, so both use `стенографски`; new organizations start as `резюме`.
+     Same schema: `Протокол.вид` tells them apart and `резюме` of a statement then holds the full
+     text. Two steps: (1) edit in ~1200-character pieces, **without thinking**, ids only — time and
+     speaker never go through the model; a piece that comes back too short/long is retried, then left
+     raw with a warning; (2) agenda-point starts and decisions, with thinking, strict JSON; if it
+     fails, the text is kept. Language proofreading is skipped (its rules demand third person, past
+     tense). `checks.check_wording` lists words that were not recognized in the audio and omitted
+     passages; statements the secretary changed are not checked.
+     Measured on ВАдвС 03.08.2026 (7 h 41 min, ~2 h of it music in the breaks): one speaker — 89 %
+     of the protocol's words covered, 93 % of ours are in it; a debate — 82 % / 69 % (the
+     stenographer cut more). Editing takes ~2.5 min per 10 min of speech.
+     Not done yet: decision numbers, named votes, attendance that changes during the meeting.
 6. **Human editing UI**:
    - Audio player + synchronized transcript (timestamps from bgmasr `words[]`); click a
      word → replay from that point.

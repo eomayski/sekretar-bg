@@ -19,6 +19,8 @@ export function NewMeetingForm({ onCreated }: { onCreated: (m: Meeting) => void 
 
   const org = orgs?.find((o) => o.slug === slug) ?? orgs?.[0]
   const members = org?.members ?? []
+  // Езиковата корекция е само за протокол с резюмета.
+  const summary = org?.protocol_kind !== 'стенографски'
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -26,7 +28,7 @@ export function NewMeetingForm({ onCreated }: { onCreated: (m: Meeting) => void 
     const transcript = form.get('transcript')
     if (transcript instanceof File && transcript.size === 0) form.delete('transcript')
     // Неотметната отметка не влиза във формата, а трябва да се изпрати като „не“.
-    if (defaults) form.set('proofread', String(form.has('proofread')))
+    if (defaults && summary) form.set('proofread', String(form.has('proofread')))
     if (members.length > 0) {
       const marked = (state: string) => members.filter((m) => attendance[m] === state)
       const [present, absent] = [marked('присъства'), marked('отсъства')]
@@ -76,6 +78,7 @@ export function NewMeetingForm({ onCreated }: { onCreated: (m: Meeting) => void 
           ))}
         </select>
         <a className="small" href="#/organizations/new">Нова организация</a>
+        {org && <span className="hint">Протокол: {org.protocol_kind}</span>}
       </label>
       <label>
         Дата
@@ -114,10 +117,12 @@ export function NewMeetingForm({ onCreated }: { onCreated: (m: Meeting) => void 
       {defaults && (
         <details className="processing">
           <summary>Настройки на обработката</summary>
-          <label className="check">
-            <input type="checkbox" name="proofread" defaultChecked={defaults.proofread} />
-            Езикова корекция след черновата <span className="hint">— при дълги заседания е бавна</span>
-          </label>
+          {summary && (
+            <label className="check">
+              <input type="checkbox" name="proofread" defaultChecked={defaults.proofread} />
+              Езикова корекция след черновата <span className="hint">— при дълги заседания е бавна</span>
+            </label>
+          )}
           <label>
             Разпознаване на речта
             <select name="asr_device" defaultValue={defaults.asr_device}>

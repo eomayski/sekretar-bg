@@ -8,9 +8,17 @@ export interface Гласуване {
   единодушно: boolean
 }
 
+export type ВидПротокол = 'резюме' | 'стенографски'
+
+export const PROTOCOL_KINDS: [ВидПротокол, string][] = [
+  ['стенографски', 'стенографски — пълните изказвания, почти дословно'],
+  ['резюме', 'резюме — кратко обсъждане и по 1–2 изречения за изказване'],
+]
+
 export interface Изказване {
   час: string
   говорител: string
+  /** В стенографски протокол — пълният текст. */
   резюме: string
 }
 
@@ -31,6 +39,7 @@ export interface Точка {
 }
 
 export interface Протокол {
+  вид: ВидПротокол
   орган: string
   дата: string
   присъстващи: string[]
@@ -129,6 +138,7 @@ export interface Meeting {
   present: string[] | null
   absent: string[]
   members: string[]
+  protocol_kind: ВидПротокол
   status: string
   options: MeetingOptions | null
   created_at: string
@@ -142,6 +152,7 @@ export interface Organization {
   name: string
   glossary: string
   members: string[]
+  protocol_kind: ВидПротокол
   /** Имената с гласов отпечатък. */
   voiceprints: string[]
 }

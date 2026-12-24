@@ -8,9 +8,11 @@
 from __future__ import annotations
 
 import re
+from difflib import SequenceMatcher
 
-from sekretar.schema import Протокол, Точка
-from sekretar.spoken import Spoken, spoken_numbers
+from sekretar.proofread import same_word
+from sekretar.schema import СТЕНОГРАФСКИ, Протокол, Точка
+from sekretar.spoken import Spoken, is_number_word, spoken_numbers
 from sekretar.transcript import Transcript, format_timestamp
 
 # Дума на латиница от поне три букви — признак за отклонение към друг език
@@ -40,6 +42,13 @@ def check_statements(
     for точка in протокол.точки:
         for изказване in точка.изказвания:
             speakers = by_time.get(изказване.час.strip())
+            if speakers is None and протокол.вид == СТЕНОГРАФСКИ:
+                # При нова точка изказването започва по средата на реда.
+                at = _seconds(изказване.час)
+                speakers = {
+                    names.get(t.speaker, t.speaker) for t in transcript.turns
+                    if at is not None and t.text.strip() and int(t.start) <= at <= t.end
+                } or None
             if speakers is None:
                 warnings.append(
                     f"Точка {точка.номер}: в транскрипта няма ред в [{изказване.час}] "
@@ -278,17 +287,86 @@ def check_numbers(
     return warnings
 
 
+# „член 36, алинея 4“ и „чл. 36, ал. 4“ са едно и също.
+_ABBREVIATED = {"член", "членове", "алинея", "алинеи", "точка", "точки", "параграф", "адвокат", "номер", "процента"}
+_MIN_ADDED = 4  # по-кратките думи са служебни
+_MIN_OMITTED = 6
+_NEAR = 25
+
+
+def _content(words: list[str]) -> list[str]:
+    return [
+        w for w in words
+        if len(w) >= _MIN_ADDED and w.isalpha() and w not in _ABBREVIATED and w != "стотин" and not is_number_word(w)
+    ]
+
+
+def _respelled(heard: list[str], written: list[str]) -> bool:
+    """„ивагурова“ → „Ива Згурова“, „който“ → „когото“: поправен правопис, не нова дума."""
+    return SequenceMatcher(None, "".join(heard), "".join(written), autojunk=False).ratio() >= 0.6
+
+
+def check_wording(
+    протокол: Протокол, transcript: Transcript, machine: Протокол | None = None
+) -> list[str]:
+    """Думи в стенографски протокол, които ги няма в разпознатото, и изпуснати пасажи.
+
+    Моделът понякога дописва („влизането на наредбата“ → „влизането в сила на
+    наредбата“). Форми на същата дума и казаното до ~25 думи наоколо не се
+    броят, числата са за :func:`check_numbers`. С ``machine`` се гледат само
+    изказванията, които секретарят не е променял — неговите редакции не са грешка.
+    """
+    if протокол.вид != СТЕНОГРАФСКИ or not transcript.words:
+        return []
+    untouched = machine and {(и.час, и.резюме) for т in machine.точки for и in т.изказвания}
+    starts = sorted({s for т in протокол.точки for и in т.изказвания if (s := _seconds(и.час)) is not None})
+    heard = sorted(transcript.words, key=lambda w: w.start)
+    warnings: list[str] = []
+    for точка in протокол.точки:
+        for изказване in точка.изказвания:
+            start = _seconds(изказване.час)
+            if start is None or (untouched is not None and (изказване.час, изказване.резюме) not in untouched):
+                continue
+            end = next((s for s in starts if s > start), float("inf"))
+            said = [(t, w.start) for w in heard if start <= w.start < end for t in re.findall(r"\w+", w.word.lower())]
+            raw = [t for t, _ in said]
+            text = re.findall(r"\w+", изказване.резюме.lower())
+            added: list[str] = []
+            omitted: list[str] = []
+            for op, a, b, c, d in SequenceMatcher(None, raw, text, autojunk=False).get_opcodes():
+                if op in ("insert", "replace"):
+                    near = raw[max(0, a - _NEAR) : b + _NEAR]
+                    new = [w for w in _content(text[c:d]) if w != "неясно" and not any(same_word(r, w) for r in near)]
+                    if new and not _respelled(raw[a:b], text[c:d]):
+                        at = said[min(a, len(said) - 1)][1] if said else start
+                        added.append(f"[{format_timestamp(at)}] „{' '.join(new)}“"
+                                     + (f" (чуто: „{' '.join(raw[a:b])}“)" if b > a else ""))
+                if op in ("delete", "replace"):
+                    near = text[max(0, c - _NEAR) : d + _NEAR]
+                    lost = [w for w in _content(raw[a:b]) if not any(same_word(w, r) for r in near)]
+                    if len(lost) >= _MIN_OMITTED:
+                        omitted.append(f"[{format_timestamp(said[a][1])}] „{' '.join(raw[a:b][:15])}…“")
+            where = f"Точка {точка.номер}, изказване [{изказване.час}] {изказване.говорител}"
+            if added:
+                warnings.append(f"{where}: думи, които не са разпознати в записа — " + ", ".join(added) + ".")
+            if omitted:
+                warnings.append(f"{where}: изпуснат текст — " + ", ".join(omitted) + ".")
+    return warnings
+
+
 def check_protocol(
     протокол: Протокол,
     transcript: Transcript,
     speaker_names: dict[str, str] | None = None,
     glossary: list[str] | None = None,
+    machine: Протокол | None = None,
 ) -> list[str]:
-    """Всички проверки заедно."""
+    """Всички проверки заедно. ``machine`` — последната версия от модел, вж. :func:`check_wording`."""
     return (
         check_statements(протокол, transcript, speaker_names)
         + check_latin(протокол, glossary)
         + check_votes(протокол)
+        + check_wording(протокол, transcript, machine)
         + check_numbers(протокол, transcript, glossary)
         + check_audio(протокол, transcript, glossary=glossary)
     )

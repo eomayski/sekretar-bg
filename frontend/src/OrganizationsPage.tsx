@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { api, type Organization } from './api'
+import { api, PROTOCOL_KINDS, type Organization, type ВидПротокол } from './api'
 
 /** Организациите с членовете и речника им; #/organizations/new отваря празна форма. */
 export function OrganizationsPage({ startNew }: { startNew: boolean }) {
@@ -48,6 +48,7 @@ function OrganizationCard({ org, onEdit }: { org: Organization; onEdit: () => vo
         <h2>{org.name} <span className="hint small">{org.slug}</span></h2>
         <button onClick={onEdit}>Редактирай</button>
       </div>
+      <p className="muted small">Протокол: {org.protocol_kind}</p>
       {members.length === 0 ? (
         <p className="muted">Няма въведени членове.</p>
       ) : (
@@ -90,6 +91,7 @@ export function OrganizationForm({ organization, title, onSaved, onCancel }: {
       name: String(form.get('name')),
       members: String(form.get('members')).split('\n'),
       glossary: String(form.get('glossary')),
+      protocol_kind: String(form.get('protocol_kind')) as ВидПротокол,
     }
     setSaving(true)
     setError(null)
@@ -114,6 +116,12 @@ export function OrganizationForm({ organization, title, onSaved, onCancel }: {
           <input name="slug" required pattern="[a-z0-9][a-z0-9\-]*" placeholder="os-plovdiv" />
         </label>
       )}
+      <label>
+        Вид на протокола <span className="hint">— важи за следващите чернови</span>
+        <select name="protocol_kind" defaultValue={organization?.protocol_kind ?? 'резюме'}>
+          {PROTOCOL_KINDS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select>
+      </label>
       <label>
         Членове <span className="hint">— име и фамилия, по един на ред</span>
         <textarea name="members" rows={8} defaultValue={organization?.members?.join('\n')} />

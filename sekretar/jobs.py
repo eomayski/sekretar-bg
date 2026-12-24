@@ -28,7 +28,7 @@ from sekretar.checks import check_protocol
 from sekretar.glossary import Речник, apply_glossary, parse_glossary, with_names
 from sekretar.llm import LlmClient, OpenAICompatClient
 from sekretar.llm.server import free_gpu, load_for
-from sekretar.schema import Протокол
+from sekretar.schema import РЕЗЮМЕ, СТЕНОГРАФСКИ, Протокол
 from sekretar.transcript import Transcript, format_transcript
 
 Handler = Callable[[Session, db.Meeting], None]
@@ -75,7 +75,7 @@ def report_progress(fields: dict) -> None:
 
 # Токени (с мисленето) на знак от входа, докато няма завършена задача за сравнение:
 # точки 5–7 — ~31 000 токена за ~50 000 знака транскрипт.
-_TOKENS_PER_CHAR = {"чернова": 0.6}
+_TOKENS_PER_CHAR = {("чернова", РЕЗЮМЕ): 0.6, ("чернова", СТЕНОГРАФСКИ): 0.45}
 
 
 class _Parts:
@@ -100,18 +100,18 @@ class _Parts:
         report_progress({"част": номер, "части": брой})
 
 
-def _expect(session: Session, kind: str, chars: int) -> None:
-    """Очакваните токени по последната завършена задача от същия вид."""
+def _expect(session: Session, kind: str, chars: int, вид: str = РЕЗЮМЕ) -> None:
+    """Очакваните токени по последната завършена задача от същия вид (и вид протокол)."""
     done = session.scalars(
         select(db.Job).where(db.Job.kind == kind, db.Job.status == "готова", db.Job.progress.is_not(None))
         .order_by(db.Job.id.desc())
     )
-    ratio = _TOKENS_PER_CHAR.get(kind)
+    ratio = _TOKENS_PER_CHAR.get((kind, вид))
     for job in done:
-        if job.progress.get("токени") and job.progress.get("знаци"):
+        if job.progress.get("вид", РЕЗЮМЕ) == вид and job.progress.get("токени") and job.progress.get("знаци"):
             ratio = job.progress["токени"] / job.progress["знаци"]
             break
-    report_progress({"знаци": chars, "очаквани": round(chars * ratio) if ratio else None})
+    report_progress({"вид": вид, "знаци": chars, "очаквани": round(chars * ratio) if ratio else None})
 
 
 def enqueue(session: Session, meeting: db.Meeting, kind: str) -> db.Job:
@@ -197,6 +197,14 @@ def add_version(
     return version
 
 
+def machine_draft(meeting: db.Meeting) -> Протокол | None:
+    """Последната версия, писана от модел — с нея се познават редакциите на секретаря."""
+    for version in reversed(meeting.versions):
+        if version.kind != "редакция":
+            return Протокол.model_validate(version.data)
+    return None
+
+
 def latest(meeting: db.Meeting) -> db.ProtocolVersion | None:
     return meeting.versions[-1] if meeting.versions else None
 
@@ -214,6 +222,10 @@ def glossary_of(organization: db.Organization) -> Речник:
 
 def glossary_terms(meeting: db.Meeting) -> list[str]:
     return glossary_of(meeting.organization).terms()
+
+
+def protocol_kind(organization: db.Organization) -> str:
+    return organization.protocol_kind or РЕЗЮМЕ
 
 
 def voiceprints_path(slug: str) -> Path:
@@ -277,26 +289,34 @@ def draft_meeting(
     client: LlmClient | None = None,
     with_proofread: bool | None = None,
 ) -> None:
-    """Чернова от LLM-а (с мислене — ~20 мин за час запис).
+    """Чернова от LLM-а — резюме или стенографски протокол според организацията.
 
-    След нея се пуска корекция, ако е избрана за заседанието или в общите настройки.
+    След резюме се пуска корекция, ако е избрана за заседанието или в общите
+    настройки. Стенографският протокол е пряка реч: правилата на корекцията
+    (трето лице, минало време) не важат за него.
     """
     from sekretar.draft import draft_protocol
+    from sekretar.verbatim import draft_verbatim
 
     transcript = transcript_of(meeting)
     glossary = glossary_terms(meeting)
-    _expect(session, ЧЕРНОВА, len(format_transcript(transcript)))
+    вид = protocol_kind(meeting.organization)
+    _expect(session, ЧЕРНОВА, len(format_transcript(transcript)), вид)
     common = settings.load()
     client = client or _load_model(common.draft_client())
     parts = _Parts()
     client.on_progress = parts
-    протокол = draft_protocol(
-        client, transcript, meeting.agenda, meeting.organization.name,
-        meeting.date, glossary=glossary or None, присъстващи=meeting.present,
-        отсъстващи=meeting.absent, on_part=parts.part,
-    )
+    inputs = dict(glossary=glossary or None, присъстващи=meeting.present, отсъстващи=meeting.absent,
+                  on_part=parts.part)
+    args = (client, transcript, meeting.agenda, meeting.organization.name, meeting.date)
+    warnings: list[str] = []
+    if вид == СТЕНОГРАФСКИ:
+        протокол, warnings = draft_verbatim(*args, **inputs)
+        with_proofread = False
+    else:
+        протокол = draft_protocol(*args, **inputs)
     add_version(session, meeting, ЧЕРНОВА, протокол,
-                warnings=check_protocol(протокол, transcript, glossary=glossary),
+                warnings=warnings + check_protocol(протокол, transcript, glossary=glossary),
                 model=getattr(client, "model", None))
     if with_proofread is None:
         with_proofread = (meeting.options or {}).get("proofread", common.proofread)
@@ -313,6 +333,8 @@ def proofread_meeting(session: Session, meeting: db.Meeting, client: LlmClient |
     current = latest(meeting)
     if current is None:
         raise ValueError("Няма чернова за корекция.")
+    if current.data.get("вид") == СТЕНОГРАФСКИ:
+        raise ValueError("Езиковата корекция е само за протокол с резюмета.")
     glossary = glossary_terms(meeting)
     _expect(session, КОРЕКЦИЯ, len(json.dumps(current.data, ensure_ascii=False)))
     client = client or _load_model(settings.load().proofread_client())

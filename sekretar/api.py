@@ -31,7 +31,7 @@ from sekretar import db, export, jobs, settings
 from sekretar.checks import check_protocol
 from sekretar.llm import LlmError
 from sekretar.llm.server import ModelServer
-from sekretar.schema import Протокол
+from sekretar.schema import ВидПротокол, Протокол
 from sekretar.transcript import Transcript
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -46,11 +46,14 @@ class OrganizationIn(BaseModel):
     glossary: str = ""
     # При редакция None оставя членовете без промяна.
     members: list[str] | None = None
+    # Видът на черновите; при редакция None го оставя без промяна.
+    protocol_kind: ВидПротокол | None = None
 
 
 class OrganizationOut(OrganizationIn):
     id: int
     members: list[str] = []
+    protocol_kind: ВидПротокол
     # Имената с гласов отпечатък (самите отпечатъци не се връщат).
     voiceprints: list[str] = []
 
@@ -116,6 +119,7 @@ class MeetingOut(BaseModel):
     present: list[str] | None
     absent: list[str]
     members: list[str] = []
+    protocol_kind: ВидПротокол
     status: str
     options: dict[str, Any] | None = None
     created_at: datetime
@@ -145,13 +149,15 @@ def _organization_out(org: db.Organization) -> OrganizationOut:
     except (OSError, ValueError):  # повредена библиотека не бива да спира страницата
         voices = []
     return OrganizationOut(id=org.id, slug=org.slug, name=org.name, glossary=org.glossary,
-                           members=org.members or [], voiceprints=voices)
+                           members=org.members or [], voiceprints=voices,
+                           protocol_kind=jobs.protocol_kind(org))
 
 
 def _meeting_out(m: db.Meeting) -> MeetingOut:
     return MeetingOut(
         id=m.id, organization=m.organization.slug, organization_name=m.organization.name, date=m.date, agenda=m.agenda,
-        present=m.present, absent=m.absent, members=m.organization.members or [], status=m.status, options=m.options, created_at=m.created_at,
+        present=m.present, absent=m.absent, members=m.organization.members or [],
+        protocol_kind=jobs.protocol_kind(m.organization), status=m.status, options=m.options, created_at=m.created_at,
         jobs=[JobOut.model_validate(j, from_attributes=True) for j in m.jobs],
         versions=[VersionSummary.model_validate(v, from_attributes=True) for v in m.versions],
     )
@@ -240,7 +246,7 @@ def create_app(
         if session.scalar(select(db.Organization).where(db.Organization.slug == body.slug)):
             raise HTTPException(409, f"Организация „{body.slug}“ вече съществува.")
         org = db.Organization(slug=body.slug, name=body.name.strip(), glossary=body.glossary,
-                              members=_names(body.members or []))
+                              members=_names(body.members or []), protocol_kind=body.protocol_kind)
         session.add(org)
         session.commit()
         return _organization_out(org)
@@ -259,6 +265,8 @@ def create_app(
         org.name, org.glossary = body.name.strip(), body.glossary
         if body.members is not None:
             org.members = _names(body.members)
+        if body.protocol_kind is not None:
+            org.protocol_kind = body.protocol_kind
         session.commit()
         return _organization_out(org)
 
@@ -407,7 +415,8 @@ def create_app(
         meeting = meeting_or_404(session, meeting_id)
         warnings: list[str] = []
         if meeting.transcript is not None:
-            warnings = check_protocol(body, jobs.transcript_of(meeting), glossary=jobs.glossary_terms(meeting))
+            warnings = check_protocol(body, jobs.transcript_of(meeting), glossary=jobs.glossary_terms(meeting),
+                                      machine=jobs.machine_draft(meeting))
         try:
             version = jobs.add_version(session, meeting, "редакция", body, warnings=warnings)
         except ValueError as exc:

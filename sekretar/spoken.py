@@ -63,6 +63,10 @@ def _clean(word: str) -> str:
     return re.sub(r"^\W+|\W+$", "", word).lower()
 
 
+def is_number_word(word: str) -> bool:
+    return _clean(word) in _WORDS
+
+
 def _is_unsure(word: Word) -> bool:
     """Числова дума, дописана от KenLM по откъслек („хи“ → „хиляди“) или вмъкната без нищо чуто.
 

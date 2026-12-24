@@ -18,10 +18,12 @@ export function RedraftDialog({ meeting, onClose, onStarted }: {
     api.settings().then((s) => setProofread((current) => current ?? s.proofread), () => undefined)
   }, [])
 
+  const summary = meeting.protocol_kind !== 'стенографски'
+
   const start = async () => {
     setSending(true)
     try {
-      await api.redraft(meeting.id, proofread)
+      await api.redraft(meeting.id, summary ? proofread : null)
       onStarted()
     } catch (e) {
       setError((e as Error).message)
@@ -32,12 +34,19 @@ export function RedraftDialog({ meeting, onClose, onStarted }: {
   return (
     <dialog ref={dialog} className="card dialog" onClose={onClose}>
       <h2>Нова чернова</h2>
-      <p>Моделът ще състави протокола отново от транскрипта. Текущите версии остават в историята.</p>
-      <label className="check">
-        <input type="checkbox" checked={proofread ?? false} onChange={(e) => setProofread(e.target.checked)} />
-        Езикова корекция след черновата
-      </label>
-      <p className="hint small">При дълги заседания корекцията е бавна и може да не успее; черновата остава.</p>
+      <p>
+        Моделът ще състави {summary ? 'протокол с резюмета' : 'стенографски протокол'} от транскрипта. Текущите версии остават в
+        историята. Видът се избира от „Организации“.
+      </p>
+      {summary && (
+        <>
+          <label className="check">
+            <input type="checkbox" checked={proofread ?? false} onChange={(e) => setProofread(e.target.checked)} />
+            Езикова корекция след черновата
+          </label>
+          <p className="hint small">При дълги заседания корекцията е бавна и може да не успее; черновата остава.</p>
+        </>
+      )}
       {error && <p className="error">{error}</p>}
       <div className="dialog-actions">
         <button onClick={() => dialog.current?.close()}>Отказ</button>

@@ -82,6 +82,7 @@ export function ProtocolEditor({ protocol, update, readOnly, warningsByPoint, na
         <PointEditor
           key={точка.номер}
           точка={точка}
+          verbatim={protocol.вид === 'стенографски'}
           warnings={warningsByPoint.get(точка.номер) ?? []}
           readOnly={readOnly}
           onSeek={onSeek}
@@ -94,13 +95,14 @@ export function ProtocolEditor({ protocol, update, readOnly, warningsByPoint, na
 
 interface PointProps {
   точка: Точка
+  verbatim: boolean
   warnings: string[]
   readOnly: boolean
   onSeek: (seconds: number) => void
   change: (fn: (т: Точка) => void) => void
 }
 
-function PointEditor({ точка, warnings, readOnly, onSeek, change }: PointProps) {
+function PointEditor({ точка, verbatim, warnings, readOnly, onSeek, change }: PointProps) {
   return (
     <section className="card point" id={`точка-${точка.номер}`}>
       <div className="point-head">
@@ -121,13 +123,15 @@ function PointEditor({ точка, warnings, readOnly, onSeek, change }: PointPr
           ))}
         </ul>
       )}
-      <Field label="Обсъждане">
-        <textarea
-          value={точка.обсъждане}
-          readOnly={readOnly}
-          onChange={(e) => change((т) => { т.обсъждане = e.target.value })}
-        />
-      </Field>
+      {(!verbatim || точка.обсъждане) && (
+        <Field label="Обсъждане">
+          <textarea
+            value={точка.обсъждане}
+            readOnly={readOnly}
+            onChange={(e) => change((т) => { т.обсъждане = e.target.value })}
+          />
+        </Field>
+      )}
 
       <h3>Изказвания</h3>
       {точка.изказвания.length === 0 && <p className="muted small">Няма изказвания.</p>}

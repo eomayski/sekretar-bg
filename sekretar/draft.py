@@ -30,7 +30,7 @@ from sekretar.checks import check_protocol
 from sekretar.glossary import load_glossary
 from sekretar.llm import LlmClient, LlmError, client_from_env
 from sekretar.numbers import normalize_numbers
-from sekretar.schema import Протокол, Точка
+from sekretar.schema import РЕЗЮМЕ, Протокол, Точка
 from sekretar.spoken import mark_unsure
 from sekretar.transcript import Transcript, format_timestamp, format_transcript, load_transcript
 
@@ -223,6 +223,7 @@ def draft_protocol(
             SYSTEM_PROMPT, user_prompt, Протокол, context={"брой_точки": len(agenda)}
         ))
     протокол = merge_parts(results) if len(results) > 1 else results[0]
+    протокол.вид = РЕЗЮМЕ
     протокол.присъстващи = list(присъстващи)
     протокол.отсъстващи = list(отсъстващи or [])
     return протокол

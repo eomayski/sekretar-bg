@@ -53,6 +53,8 @@ class Organization(Base):
     glossary: Mapped[str] = mapped_column(Text, default="")
     # Имената на членовете — за кворума, речника и подсказките в редактора.
     members: Mapped[list[Any] | None] = mapped_column(default=None)
+    # „резюме“ или „стенографски“; None — резюме (организации отпреди избора).
+    protocol_kind: Mapped[str | None] = mapped_column(String(16), default=None)
 
     meetings: Mapped[list[Meeting]] = relationship(back_populates="organization")
 

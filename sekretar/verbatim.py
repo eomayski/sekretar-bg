@@ -1,0 +1,296 @@
+"""Стенографски протокол: пряка реч, редактирана изказване по изказване.
+
+Така изглеждат официалните протоколи на САС и ВАдвС. За разлика от
+:mod:`sekretar.draft` моделът не обобщава. Работи се на две стъпки:
+
+1. **Редакция** (без мислене): транскриптът се дели на откъси от ~1200 знака,
+   моделът връща всеки откъс под същия номер — с пунктуация, цифри и без
+   запъвания. Часът и говорителят не минават през него. Откъс, който се върне
+   подозрително къс, дълъг или липсва, се иска пак отделно; ако пак не става,
+   остава разпознатият текст и секретарят получава предупреждение.
+2. **Структура** (с мислене): къде започва всяка точка от дневния ред и какви
+   решения са приети. Ако тя не успее, редактираният текст пак се запазва.
+
+Изказванията са в ``Изказване.резюме`` — полето носи пълния текст, а
+``Протокол.вид`` казва какво е. Добавени и изпуснати думи се търсят от
+:func:`sekretar.checks.check_wording`.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+
+from pydantic import BaseModel, ConfigDict, ValidationInfo, model_validator
+
+from sekretar.llm import LlmClient, LlmError
+from sekretar.numbers import normalize_numbers
+from sekretar.schema import СТЕНОГРАФСКИ, Изказване, Протокол, Решение, Точка
+from sekretar.spoken import mark_unsure
+from sekretar.transcript import Transcript, Turn, format_timestamp
+
+_PIECE_CHARS = 1200
+_CHUNK_CHARS = 5000
+_STRUCTURE_CHARS = 36_000
+_CONTEXT_CHARS = 300
+# Нормално се губят запъвания и повторения (15–25 % при спор).
+_MIN_KEPT, _MAX_KEPT = 0.5, 1.35
+_MIN_WORDS = 12
+
+EDIT_PROMPT = """Ти си стенограф-редактор. Получаваш автоматично разпознат запис на заседание, разделен на номерирани откъси. Направи от тях стенографски протокол на български: пряка реч, в първо лице, почти дословно.
+
+Разрешено е САМО:
+- пунктуация и главни букви;
+- числа с цифри и обичайни съкращения при закони („чл. 36, ал. 4, т. 2“);
+- махане на повторения, запъвания и паразитни думи („ъъ“, „нали“, „така“ без смисъл);
+- поправка на явно сгрешена при разпознаването дума или окончание, когато контекстът или речникът не оставя съмнение.
+
+Забранено е:
+- да преразказваш, съкращаваш или обобщаваш;
+- да пропускаш мисъл, довод, въпрос или реплика;
+- да добавяш думи, които не са казани, дори изречението да изглежда непълно;
+- да променяш числа и имена. Име се поправя само към изписването му в речника.
+
+Ако нещо е неразбираемо, остави го както е и сложи след него [неясно]. Бележка [неясно] в текста се запазва.
+
+Изходът е само откъсите, в същия ред. Всеки започва на нов ред с номера си: „#12 текст“. Не пиши говорителя. Всеки номер трябва да присъства точно веднъж; не прехвърляй текст между номерата. Ако в откъса има само звуци без смисъл, напиши „#12 -“."""
+
+STRUCTURE_PROMPT = """Получаваш дневния ред и стенографския запис на заседание (или част от него). Всеки ред започва с номер на откъс. Направи две неща.
+
+1. „начала“: откъсите, в които започва обсъждането на точка от дневния ред — „точка“ е номерът от дневния ред, „откъс“ е номерът на откъса. Меродавно е обявяването от председателя („преминаваме към точка втора“). Споменаване на друга точка не е начало. Номерът, който председателят казва, може да се разминава с дневния ред — води се по темата. Ако в тази част не започва нова точка, списъкът е празен.
+2. „решения“: по един елемент за всяко решение, прието от органа с гласуване или с изрично общо съгласие, в реда на приемане. „откъс“ е откъсът, в който е прието. Предложение, което не е гласувано, не е решение. Ако няма решения, списъкът е празен.
+
+За решенията:
+- „текст“ казва какво е решено, по възможност с думите на предложението, с конкретните суми, срокове и номера от записа. Не измисляй номер на решението.
+- „гласуване“: „за“, „против“ и „въздържали“ само с бройки, казани в записа. При „единодушно“ или без възражения „единодушно“ е true, „против“ и „въздържали“ са 0, а „за“ е null, ако бройката не е казана. Ако не е ясно как е гласувано, „гласуване“ е null.
+- „предложение“ (кой какво е предложил), „отговорник“ и „срок“ са null, ако не са казани.
+- Ако нещо не личи от записа, пиши „не е ясно от записа“. Не измисляй."""
+
+
+class _Начало(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    точка: int
+    откъс: int
+
+
+class _Решение(Решение):
+    точка: int
+    откъс: int
+
+
+class _Структура(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    начала: list[_Начало]
+    решения: list[_Решение]
+
+    @model_validator(mode="after")
+    def _съществуват(self, info: ValidationInfo) -> _Структура:
+        context = info.context or {}
+        for item in [*self.начала, *self.решения]:
+            if "откъси" in context and item.откъс not in context["откъси"]:
+                raise ValueError(f"няма откъс {item.откъс} в тази част")
+            if "точки" in context and not 1 <= item.точка <= context["точки"]:
+                raise ValueError(f"няма точка {item.точка} в дневния ред")
+        return self
+
+
+def split_turns(transcript: Transcript, max_chars: int = _PIECE_CHARS) -> Transcript:
+    """Дели дългите изказвания на откъси по край на изречение, всеки със свой час."""
+    words = transcript.words
+    aligned = [w.word for w in words] == [t for turn in transcript.turns for t in turn.text.split()]
+    pieces: list[Turn] = []
+    offset = 0
+    for turn in transcript.turns:
+        tokens = turn.text.split()
+
+        def time_of(i: int) -> float:
+            if i == 0:
+                return turn.start
+            if aligned:
+                return words[offset + i].start
+            return turn.start + (turn.end - turn.start) * i / len(tokens)
+
+        first = size = 0
+        for i, token in enumerate(tokens):
+            size += len(token) + 1
+            last = i == len(tokens) - 1
+            full = size >= max_chars or (size >= max_chars * 0.6 and token.endswith((".", "?", "!")))
+            if last or full:
+                pieces.append(Turn(speaker=turn.speaker, start=time_of(first),
+                                   end=turn.end if last else time_of(i + 1),
+                                   text=" ".join(tokens[first : i + 1])))
+                first, size = i + 1, 0
+        offset += len(tokens)
+    return transcript.model_copy(update={"turns": pieces})
+
+
+def _chunks(ids: list[int], sizes: dict[int, int], limit: int) -> list[list[int]]:
+    result: list[list[int]] = []
+    total = 0
+    for i in ids:
+        if not result or total + sizes[i] > limit:
+            result.append([])
+            total = 0
+        result[-1].append(i)
+        total += sizes[i]
+    return result
+
+
+def _parse(answer: str) -> dict[int, str]:
+    found = re.finditer(r"(?ms)^\s*#(\d+)[:.]?[ \t]*(.*?)(?=^\s*#\d+|\Z)", answer)
+    return {int(m[1]): m[2].strip() for m in found}
+
+
+def _word_count(text: str) -> int:
+    return len(re.findall(r"\w+", text))
+
+
+def _plausible(raw: str, edited: str | None) -> bool:
+    """Дали откъсът е върнат цял. Кратките реплики може и да отпаднат (само звуци)."""
+    if edited is None:
+        return False
+    before, after = _word_count(raw), _word_count(edited)
+    if before < _MIN_WORDS:
+        return after <= before + 4
+    return _MIN_KEPT * before <= after <= _MAX_KEPT * before
+
+
+@contextmanager
+def _without_thinking(client: LlmClient) -> Iterator[None]:
+    """Редакцията не иска мислене — с него 6 часа реч биха отнели цяла нощ."""
+    extra = getattr(client, "extra_body", None)
+    if extra is None:
+        yield
+        return
+    client.extra_body = {**extra, "chat_template_kwargs": {"enable_thinking": False}}
+    try:
+        yield
+    finally:
+        client.extra_body = extra
+
+
+def _header(agenda: list[str], glossary: list[str] | None) -> str:
+    text = "ДНЕВЕН РЕД:\n" + "\n".join(f"{i}. {т}" for i, т in enumerate(agenda, start=1))
+    if glossary:
+        text += "\n\nРЕЧНИК (имена и термини):\n" + "\n".join(f"- {t}" for t in glossary)
+    return text
+
+
+def _edit(client: LlmClient, header: str, pieces: list[Turn], raw: dict[int, str], ids: list[int],
+          before: str) -> dict[int, str]:
+    user = header
+    if before:
+        user += f"\n\nПРЕДИ ТОВА (само за връзка, не го връщай):\n…{before[-_CONTEXT_CHARS:]}"
+    user += "\n\nОТКЪСИ:\n" + "\n".join(f"#{i} [{pieces[i].speaker}] {raw[i]}" for i in ids)
+    answer = _parse(client.chat(EDIT_PROMPT, user))
+    result: dict[int, str] = {}
+    for i in ids:
+        if i in answer:
+            # Понякога моделът преписва и говорителя: „[Иван Петров] …“, „Иван Петров: …“.
+            name = re.escape(pieces[i].speaker)
+            text = re.sub(rf"^(?:\[{name}\]:?|{name}:)\s*", "", answer[i])
+            result[i] = "" if text in ("-", "–", "—") else text
+    return result
+
+
+def draft_verbatim(
+    client: LlmClient,
+    transcript: Transcript,
+    agenda: list[str],
+    орган: str,
+    дата: str,
+    glossary: list[str] | None = None,
+    присъстващи: list[str] | None = None,
+    отсъстващи: list[str] | None = None,
+    on_part: Callable[[int, int], None] | None = None,
+) -> tuple[Протокол, list[str]]:
+    """Стенографски протокол и предупрежденията от самото съставяне."""
+    if not agenda:
+        raise ValueError("Дневният ред е празен — не може да се състави протокол.")
+    pieces = mark_unsure(split_turns(transcript)).turns
+    # Музика и шум излизат от разпознаването като точки без думи.
+    raw = {i: normalize_numbers(p.text.strip()) for i, p in enumerate(pieces) if re.search(r"\w", p.text)}
+    if not raw:
+        raise ValueError("Транскриптът не съдържа изказвания — не може да се състави протокол.")
+    ids = list(raw)
+    chunks = _chunks(ids, {i: len(raw[i]) for i in ids}, _CHUNK_CHARS)
+    # Приблизително: редактираният текст е малко по-къс от разпознатия.
+    total = len(chunks) + len(_chunks(ids, {i: len(raw[i]) + 40 for i in ids}, _STRUCTURE_CHARS))
+    step = 0
+
+    def next_part() -> None:
+        nonlocal step
+        step += 1
+        if on_part is not None:
+            on_part(step, max(step, total))
+
+    header = _header(agenda, glossary)
+    texts: dict[int, str] = {}
+    unedited: list[int] = []
+    with _without_thinking(client):
+        for chunk in chunks:
+            next_part()
+            previous = texts.get(chunk[0] - 1, "")
+            edited = _edit(client, header, pieces, raw, chunk, previous)
+            for i in chunk:
+                if not _plausible(raw[i], edited.get(i)):
+                    edited.update(_edit(client, header, pieces, raw, [i], texts.get(i - 1, "")))
+                if _plausible(raw[i], edited.get(i)):
+                    texts[i] = edited[i]
+                else:
+                    texts[i] = raw[i]
+                    unedited.append(i)
+
+    kept = [i for i in ids if texts[i]]
+    lines = {i: f"#{i} [{format_timestamp(pieces[i].start)}] {pieces[i].speaker}: {texts[i]}" for i in kept}
+    starts: dict[int, int] = {}
+    decisions: list[_Решение] = []
+    warnings: list[str] = []
+    current = 1
+    for chunk in _chunks(kept, {i: len(lines[i]) for i in kept}, _STRUCTURE_CHARS):
+        next_part()
+        user = f"ОРГАН: {орган}\nДАТА: {дата}\n\n{header}\n\n"
+        if chunk[0] != kept[0]:
+            user += f"Това е продължение на записа. Преди него се обсъждаше точка {current}.\n\n"
+        user += "ЗАПИС:\n" + "\n".join(lines[i] for i in chunk)
+        try:
+            found = client.complete_json(STRUCTURE_PROMPT, user, _Структура,
+                                         context={"откъси": set(chunk), "точки": len(agenda)})
+        except LlmError:
+            warnings.append(
+                f"Между [{format_timestamp(pieces[chunk[0]].start)}] и [{format_timestamp(pieces[chunk[-1]].end)}] "
+                "точките от дневния ред и решенията не са определени — попълнете ги ръчно."
+            )
+            continue
+        for item in found.начала:
+            starts[item.откъс] = item.точка
+        decisions += found.решения
+        if found.начала:
+            current = max(found.начала, key=lambda н: н.откъс).точка
+
+    точки = [Точка(номер=n, заглавие=т, обсъждане="") for n, т in enumerate(agenda, start=1)]
+    point, last = 1, None  # откриването е към първата точка, докато не започне друга
+    for i in kept:
+        changed = i in starts and starts[i] != point
+        point = starts.get(i, point)
+        piece, statements = pieces[i], точки[point - 1].изказвания
+        if last == piece.speaker and not changed:
+            statements[-1].резюме += "\n" + texts[i]
+        else:
+            statements.append(Изказване(час=format_timestamp(piece.start), говорител=piece.speaker, резюме=texts[i]))
+        last = piece.speaker
+        if i in unedited:
+            warnings.append(
+                f"Точка {point}: [{format_timestamp(piece.start)}] {piece.speaker} — моделът не редактира "
+                "този откъс и е оставен разпознатият текст."
+            )
+    for р in decisions:
+        точки[р.точка - 1].решения.append(Решение(**р.model_dump(exclude={"точка", "откъс"})))
+    if присъстващи is None:
+        присъстващи = []
+    протокол = Протокол(вид=СТЕНОГРАФСКИ, орган=орган, дата=дата, присъстващи=list(присъстващи),
+                        отсъстващи=list(отсъстващи or []), точки=точки)
+    return протокол, warnings

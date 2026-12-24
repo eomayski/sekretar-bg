@@ -1,11 +1,13 @@
 """Тестове за организациите: членове, кратко име, гласови отпечатъци."""
 
 import json
+import re
 
 import pytest
 from test_api import _upload, env  # noqa: F401 — env е fixture
 
 from sekretar import db, jobs
+from sekretar.llm import LlmClient
 
 ORG = {"slug": "os-plovdiv", "name": "Общински съвет", "glossary": "САК | САЩ\nИва Попова | Папова"}
 
@@ -54,3 +56,38 @@ def test_вижда_се_кой_има_отпечатък_но_не_и_сами�
     assert response.json()[0]["voiceprints"] == ["Иван Петров"] and "0.125" not in response.text
     library.write_text("{", encoding="utf-8")
     assert client.get("/organizations").json()[0]["voiceprints"] == []
+
+
+def test_видът_на_протокола_се_избира_и_пази(env) -> None:
+    client, _ = env
+    assert client.get("/organizations").json()[0]["protocol_kind"] == "резюме"
+    created = client.post("/organizations", json={**ORG, "protocol_kind": "стенографски"}).json()
+    assert created["protocol_kind"] == "стенографски"
+    url = "/organizations/os-plovdiv"
+    assert client.put(url, json=ORG).json()["protocol_kind"] == "стенографски"  # без поле — без промяна
+    assert client.put(url, json={**ORG, "protocol_kind": "резюме"}).json()["protocol_kind"] == "резюме"
+    assert client.put(url, json={**ORG, "protocol_kind": "друг"}).status_code == 422
+
+
+class _Verbatim(LlmClient):
+    def chat(self, system, user):
+        if "ОТКЪСИ:" not in user:
+            return '{"начала": [], "решения": []}'
+        return re.sub(r"(?m)^(#\d+) \[[^\]]*\]", r"\1", user.split("ОТКЪСИ:\n")[1])
+
+
+def test_стенографска_чернова_без_езикова_корекция(env) -> None:
+    client, factory = env
+    client.put("/organizations/sak", json={"slug": "sak", "name": "Общински съвет", "protocol_kind": "стенографски"})
+    meeting = _upload(client)
+    assert meeting["protocol_kind"] == "стенографски"
+    jobs.run_once(factory, {jobs.ЧЕРНОВА: lambda s, m: jobs.draft_meeting(s, m, client=_Verbatim(), with_proofread=True)})
+    done = client.get(f"/meetings/{meeting['id']}").json()
+    assert done["status"] == "за преглед" and [j["kind"] for j in done["jobs"]] == ["чернова"]
+    url = f"/meetings/{meeting['id']}/protocol"
+    protocol = client.get(url).json()["protocol"]
+    assert protocol["вид"] == "стенографски"
+    # Думите, дописани от секретаря, не са предупреждение.
+    protocol["точки"][0]["изказвания"][0]["резюме"] += " Допълнение на секретаря."
+    saved = client.put(url, json=protocol).json()
+    assert not [w for w in saved["warnings"] if "не са разпознати" in w]
