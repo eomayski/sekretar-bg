@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { api, PROTOCOL_KINDS, type Organization, type ВидПротокол } from './api'
+import { VoicesPanel } from './VoicesPanel'
 
 /** Организациите с членовете и речника им; #/organizations/new отваря празна форма. */
 export function OrganizationsPage({ startNew }: { startNew: boolean }) {
@@ -31,14 +32,21 @@ export function OrganizationsPage({ startNew }: { startNew: boolean }) {
         editing === org.slug ? (
           <OrganizationForm key={org.id} organization={org} onSaved={saved} onCancel={() => setEditing(null)} />
         ) : (
-          <OrganizationCard key={org.id} org={org} onEdit={() => setEditing(org.slug)} />
+          <OrganizationCard key={org.id} org={org} onEdit={() => setEditing(org.slug)} onVoices={(voiceprints) =>
+            setOrgs((all) => all?.map((o) => (o.id === org.id ? { ...o, voiceprints } : o)) ?? all)} />
         ),
       )}
     </main>
   )
 }
 
-function OrganizationCard({ org, onEdit }: { org: Organization; onEdit: () => void }) {
+function OrganizationCard({ org, onEdit, onVoices }: {
+  org: Organization
+  onEdit: () => void
+  onVoices: (names: string[]) => void
+}) {
+  // Отвореният панел за проби: за кого (празно — още не е избран) или затворен.
+  const [sampling, setSampling] = useState<string | null>(null)
   const members = org.members ?? []
   const voices = org.voiceprints ?? []
   const strangers = voices.filter((name) => !members.includes(name))
@@ -46,7 +54,10 @@ function OrganizationCard({ org, onEdit }: { org: Organization; onEdit: () => vo
     <section className="card">
       <div className="page-head">
         <h2>{org.name} <span className="hint small">{org.slug}</span></h2>
-        <button onClick={onEdit}>Редактирай</button>
+        <div className="actions">
+          {sampling === null && <button onClick={() => setSampling('')}>Гласови проби</button>}
+          <button onClick={onEdit}>Редактирай</button>
+        </div>
       </div>
       <p className="muted small">Протокол: {org.protocol_kind}</p>
       {members.length === 0 ? (
@@ -60,7 +71,9 @@ function OrganizationCard({ org, onEdit }: { org: Organization; onEdit: () => vo
             {members.map((name) => (
               <li key={name}>
                 {name}
-                {voices.includes(name) && <span className="badge ok">глас</span>}
+                {voices.includes(name)
+                  ? <span className="badge ok">глас</span>
+                  : <button className="small" onClick={() => setSampling(name)} aria-label={`Добави глас на ${name}`}>+ глас</button>}
               </li>
             ))}
           </ul>
@@ -68,6 +81,9 @@ function OrganizationCard({ org, onEdit }: { org: Organization; onEdit: () => vo
       )}
       {strangers.length > 0 && (
         <p className="muted small">Гласов отпечатък без член с това име: {strangers.join(', ')}</p>
+      )}
+      {sampling !== null && (
+        <VoicesPanel key={sampling} org={org} initialName={sampling} onChange={onVoices} onClose={() => setSampling(null)} />
       )}
     </section>
   )

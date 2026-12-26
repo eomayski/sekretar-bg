@@ -40,6 +40,17 @@ must be in Bulgarian.
      an unknown voice in the draft. The library is `data/voiceprints/<org>.json`
      (personal data, not in git). First prints were cut from the test meeting itself —
      replace them with separate enrollment recordings, and enroll members over Zoom too.
+   - Samples are added on the organizations page (2026-12-27, `sekretar/voice_samples.py`): browser
+     microphone, uploaded file, or pieces of a processed meeting. Only the print is stored. The model
+     runs in a child process (~750 MB that the LLM needs) and loads from the local HF snapshot — the
+     online check took 80 s. Pieces are runs of continuous words, never whole turns: a turn can span
+     a break with music (one was 5888 s with 1730 words). Before saving, the windows are compared with each other
+     (< 0.48 → more than one person), with the person's earlier samples (< 0.45) and with everyone
+     else (≥ 0.57); doubtful samples need explicit confirmation. Thresholds measured on 21 voices of
+     two meetings: same person in one recording ≥ 0.53; mixed samples < 0.48 in 99 % of cases.
+   - `sekretar/speaker_hints.py` guesses who an unknown voice is from the talk itself („Заповядайте,
+     колега Петров“ → next speaker; „Благодаря на колегата Петров“ → previous one). On three
+     meetings: 6 of 6 right with two or more places, 7 of 9 with one. Only a hint with quotes — a person confirms.
 4. **Normalization** — rules + domain glossary:
    - Spelled-out numbers → digits ("две хиляди и двайсета" → 2020/2022).
    - Member names, agenda items, corporate terminology → glossary injected both into the

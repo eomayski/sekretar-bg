@@ -196,7 +196,39 @@ export interface TranscriptOut {
   edited_at: string | null
 }
 
-export class ApiError extends Error {}
+export interface VoiceSample {
+  id: string
+  source: string
+  seconds: number
+}
+
+/** Човек с гласови проби (самите отпечатъци не се връщат). */
+export interface Voice {
+  name: string
+  samples: VoiceSample[]
+}
+
+export interface Piece {
+  start: number
+  end: number
+  text: string
+}
+
+/** Говорител от заседание с откъси за проба; предположението е по разговора. */
+export interface MeetingSpeaker {
+  speaker: string
+  seconds: number
+  pieces: Piece[]
+  suggestion: { name: string; votes: number; quotes: Piece[] } | null
+}
+
+export class ApiError extends Error {
+  status: number
+  constructor(message: string, status: number) {
+    super(message)
+    this.status = status
+  }
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`/api${path}`, init)
@@ -209,7 +241,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       // отговорът не е JSON — остава статусът
     }
-    throw new ApiError(message)
+    throw new ApiError(message, response.status)
   }
   return response.json() as Promise<T>
 }
@@ -228,6 +260,16 @@ export const api = {
   createOrganization: (org: OrganizationIn) => request<Organization>('/organizations', json('POST', org)),
   updateOrganization: (org: OrganizationIn) =>
     request<Organization>(`/organizations/${org.slug}`, json('PUT', org)),
+  voices: (slug: string) => request<Voice[]>(`/organizations/${slug}/voices`),
+  addVoice: (slug: string, form: FormData) =>
+    request<Voice[]>(`/organizations/${slug}/voices`, { method: 'POST', body: form }),
+  addVoiceFromMeeting: (
+    slug: string,
+    sample: { name: string; meeting_id: number; spans: [number, number][]; force: boolean },
+  ) => request<Voice[]>(`/organizations/${slug}/voices/from-meeting`, json('POST', sample)),
+  deleteVoice: (slug: string, id: string) =>
+    request<Voice[]>(`/organizations/${slug}/voices/${id}`, { method: 'DELETE' }),
+  speakers: (meetingId: number) => request<MeetingSpeaker[]>(`/meetings/${meetingId}/speakers`),
   meetings: () => request<Meeting[]>('/meetings'),
   meeting: (id: number) => request<Meeting>(`/meetings/${id}`),
   createMeeting: (form: FormData) => request<Meeting>('/meetings', { method: 'POST', body: form }),

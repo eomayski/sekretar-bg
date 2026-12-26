@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import tempfile
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from urllib.parse import quote
@@ -27,12 +28,12 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from sekretar import db, export, jobs, settings
+from sekretar import db, export, jobs, settings, speaker_hints, voice_samples
 from sekretar.checks import check_protocol
 from sekretar.llm import LlmError
 from sekretar.llm.server import ModelServer
 from sekretar.schema import ВидПротокол, Протокол
-from sekretar.transcript import Transcript
+from sekretar.transcript import Transcript, format_timestamp
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # Краткото име става име на файл (гласовите отпечатъци).
@@ -131,6 +132,49 @@ class VersionOut(VersionSummary):
     protocol: Протокол
     review: list[dict[str, Any]]
     warnings: list[str]
+
+
+class SampleOut(BaseModel):
+    id: str
+    source: str
+    seconds: float
+
+
+class VoiceOut(BaseModel):
+    """Човек с гласови проби — без самите отпечатъци."""
+
+    name: str
+    samples: list[SampleOut]
+
+
+class MeetingSampleIn(BaseModel):
+    """Проба от откъси на заседание; ``force`` — въпреки предупрежденията."""
+
+    name: str
+    meeting_id: int
+    spans: list[tuple[float, float]]
+    force: bool = False
+
+
+class PieceOut(BaseModel):
+    start: float
+    end: float
+    text: str
+
+
+class SuggestionOut(BaseModel):
+    """Предположение по разговора: колко места го сочат и до три цитата."""
+
+    name: str
+    votes: int
+    quotes: list[PieceOut]
+
+
+class SpeakerOut(BaseModel):
+    speaker: str
+    seconds: float
+    pieces: list[PieceOut]
+    suggestion: SuggestionOut | None = None
 
 
 def _lines(text: str | None) -> list[str]:
@@ -269,6 +313,95 @@ def create_app(
             org.protocol_kind = body.protocol_kind
         session.commit()
         return _organization_out(org)
+
+    # --- Гласови проби -----------------------------------------------------
+
+    def organization_or_404(session: Session, slug: str) -> db.Organization:
+        org = session.scalar(select(db.Organization).where(db.Organization.slug == slug))
+        if org is None:
+            raise HTTPException(404, "Няма такава организация.")
+        return org
+
+    def voices_out(slug: str) -> list[VoiceOut]:
+        return [VoiceOut(name=name, samples=samples)
+                for name, samples in voice_samples.listing(jobs.voiceprints_path(slug)).items()]
+
+    def add_sample(slug: str, name: str, audio: Path, spans: list[tuple[float, float]], source: str,
+                   force: bool) -> list[VoiceOut]:
+        cleaned = _names([name])
+        if not cleaned:
+            raise HTTPException(422, "Посочете чий е гласът.")
+        try:
+            voice_samples.add(jobs.voiceprints_path(slug), cleaned[0], audio, spans, source, force)
+        except voice_samples.Doubtful as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return voices_out(slug)
+
+    @app.get("/organizations/{slug}/voices", response_model=list[VoiceOut])
+    def list_voices(slug: str, session: SessionDep) -> list[VoiceOut]:
+        organization_or_404(session, slug)
+        return voices_out(slug)
+
+    @app.post("/organizations/{slug}/voices", response_model=list[VoiceOut], status_code=201)
+    def add_voice(
+        slug: str,
+        session: SessionDep,
+        name: Annotated[str, Form()],
+        recording: Annotated[UploadFile, File()],
+        source: Annotated[str, Form()] = "",
+        force: Annotated[bool, Form()] = False,
+    ) -> list[VoiceOut]:
+        """Проба от микрофон или качен файл. Самият запис не се пази — само отпечатъкът."""
+        organization_or_404(session, slug)
+        suffix = Path(recording.filename or "").suffix.lower()
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / f"проба{suffix if _SUFFIX_RE.match(suffix) else ''}"
+            with target.open("wb") as out:
+                shutil.copyfileobj(recording.file, out)
+            return add_sample(slug, name, target, [], source.strip() or recording.filename or "файл", force)
+
+    @app.post("/organizations/{slug}/voices/from-meeting", response_model=list[VoiceOut], status_code=201)
+    def add_voice_from_meeting(slug: str, body: MeetingSampleIn, session: SessionDep) -> list[VoiceOut]:
+        organization_or_404(session, slug)
+        meeting = meeting_or_404(session, body.meeting_id)
+        if meeting.organization.slug != slug:
+            raise HTTPException(422, "Заседанието е на друга организация.")
+        if not body.spans or any(not 0 <= a < b for a, b in body.spans):
+            raise HTTPException(422, "Изберете поне един откъс.")
+        path = Path(meeting.recording_path)
+        if not path.exists():
+            raise HTTPException(404, "Записът липсва на диска.")
+        times = ", ".join(format_timestamp(a) for a, _ in sorted(body.spans))
+        return add_sample(slug, body.name, path, sorted(body.spans), f"заседание от {meeting.date}, {times}", body.force)
+
+    @app.delete("/organizations/{slug}/voices/{sample_id}", response_model=list[VoiceOut])
+    def delete_voice(slug: str, sample_id: str, session: SessionDep) -> list[VoiceOut]:
+        organization_or_404(session, slug)
+        if not voice_samples.remove(jobs.voiceprints_path(slug), sample_id):
+            raise HTTPException(404, "Няма такава проба.")
+        return voices_out(slug)
+
+    @app.get("/meetings/{meeting_id}/speakers", response_model=list[SpeakerOut])
+    def meeting_speakers(meeting_id: int, session: SessionDep) -> list[SpeakerOut]:
+        """Говорителите в транскрипта с откъси за проба и предположение кой е всеки неизвестен глас."""
+        meeting = meeting_or_404(session, meeting_id)
+        if meeting.transcript is None:
+            raise HTTPException(404, "Заседанието още няма транскрипт.")
+        transcript = jobs.transcript_of(meeting)
+        known = _names([*(meeting.organization.members or []), *(meeting.present or [])])
+        hints = speaker_hints.suggest(transcript, known)
+        result = []
+        for speaker, (seconds, pieces) in voice_samples.pieces_by_speaker(transcript).items():
+            hint = hints.get(speaker) if speaker.startswith("SPEAKER_") else None
+            result.append(SpeakerOut(
+                speaker=speaker, seconds=round(seconds),
+                pieces=[PieceOut(start=p.начало, end=p.край, text=p.текст) for p in pieces],
+                suggestion=hint and SuggestionOut(name=hint.име, votes=len(hint.цитати), quotes=[
+                    PieceOut(start=q.секунда, end=q.секунда + 8, text=q.текст) for q in hint.цитати[:3]]),
+            ))
+        return result
 
     # --- Заседания ---------------------------------------------------------
 

@@ -216,3 +216,17 @@ ul.members { columns: 3 14rem; margin: 0; padding: 0; list-style: none; }
 .attendance-tools { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; margin-bottom: 0.4rem; }
 .attendance-row { display: grid; grid-template-columns: 1fr auto auto; gap: 1.2rem; padding: 0.15rem 0; }
 .attendance-row:hover { background: var(--bg); }
+
+/* Гласови проби */
+.samples { border-top: 1px solid var(--line); margin-top: 1rem; padding-top: 0.8rem; }
+.samples .field { max-width: 26rem; }
+.samples .saved { color: var(--ok); }
+.sample-row { display: flex; gap: 0.7rem; align-items: center; flex-wrap: wrap; margin-bottom: 0.7rem; }
+.sample-row select { width: auto; max-width: 100%; }
+.sample-list { list-style: none; padding: 0; }
+.sample-list li { display: flex; gap: 0.6rem; align-items: baseline; padding: 0.3rem 0; }
+.sample-list input { width: auto; }
+.sample-list .time, .suggestion .time { white-space: nowrap; }
+.suggestion { background: var(--accent-soft); border-radius: 6px; padding: 0.5rem 0.8rem; margin-bottom: 0.7rem; }
+.suggestion p { margin: 0.2rem 0; }
+.members button { margin-left: 0.4rem; padding: 0.05rem 0.5rem; }

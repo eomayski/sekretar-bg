@@ -32,6 +32,20 @@ SAMPLE_RATE: int = 16000
 # Прозорец за ембединг: ECAPA е обучен на откъси от няколко секунди.
 WINDOW_S: float = 8.0
 MIN_SEGMENT_S: float = 1.5
+MODEL = "speechbrain/spkrec-ecapa-voxceleb"
+_MODEL_FILES = ("hyperparams.yaml", "embedding_model.ckpt", "mean_var_norm_emb.ckpt", "classifier.ckpt", "label_encoder.txt")
+
+
+def _model_source() -> str:
+    """Локалното копие на модела, ако е изтеглен: проверката в Hugging Face бави над минута."""
+    from huggingface_hub import snapshot_download
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    try:
+        folder = snapshot_download(MODEL, local_files_only=True)
+    except LocalEntryNotFoundError:
+        return MODEL
+    return folder if all((Path(folder) / f).exists() for f in _MODEL_FILES) else MODEL
 
 
 class Embedder:
@@ -40,9 +54,9 @@ class Embedder:
     def __init__(self, device: str = "cpu") -> None:
         from speechbrain.inference.speaker import EncoderClassifier
 
+        source = _model_source()
         self.model = EncoderClassifier.from_hparams(
-            source="speechbrain/spkrec-ecapa-voxceleb", run_opts={"device": device}
-        )
+            source=source, overrides={"pretrained_path": source}, run_opts={"device": device})
 
     def embed(self, audio: np.ndarray) -> np.ndarray:
         """Нормиран ембединг на един откъс 16 kHz моно."""
@@ -81,7 +95,10 @@ def load_library(path: str | Path) -> dict[str, list[dict[str, Any]]]:
 def save_library(path: str | Path, library: dict[str, list[dict[str, Any]]]) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(library, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    # Първо във временен файл: прекъснат запис не бива да повреди библиотеката.
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(library, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    temporary.replace(path)
 
 
 def library_matrix(library: dict[str, list[dict[str, Any]]]) -> tuple[list[str], np.ndarray]:
@@ -231,6 +248,9 @@ def main(argv: list[str] | None = None) -> int:
     ident.add_argument("--min-margin", type=float, default=0.10)
 
     sub.add_parser("list", help="показва библиотеката")
+    windows = sub.add_parser("windows", help="отпечатъците на откъсите като JSON (ползва го приложението)")
+    windows.add_argument("audio", metavar="ЗАПИС")
+    windows.add_argument("--spans", default="", help="начало-край,… в секунди; без тях — речта в целия запис")
     args = parser.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8")
 
@@ -239,6 +259,13 @@ def main(argv: list[str] | None = None) -> int:
         for name, entries in library.items():
             total = sum(e.get("секунди", 0) for e in entries)
             print(f"{name}: {len(entries)} записа, {total:.0f} s")
+        return 0
+
+    if args.command == "windows":
+        from sekretar.voice_samples import speech_windows
+
+        spans = [tuple(float(x) for x in s.split("-")) for s in args.spans.split(",") if s]
+        print(json.dumps(speech_windows(args.audio, spans)))
         return 0
 
     embedder = Embedder()
