@@ -145,7 +145,11 @@ must be in Bulgarian.
      Applied to new verbatim drafts; for older ones the editor has „Оформи съкращенията“ (not saved
      until the secretary saves).
    - Decisions have `номер`, `час` and `гласуване.поименно`. The model never sees number and named votes
-     (`SkipJsonSchema`); `час` is set by code. The secretary numbers all decisions from the first
+     (`SkipJsonSchema`). `час` is roughly when the decision was put to the vote (link „гласуване, около …“):
+     the model names the excerpt (verbatim, ≤1200 characters) or the transcript line (summary), code
+     turns it into a time and drops times that are not in the transcript. Finding the vote by phrases
+     in code („който е за“, „против няма“) was tried and rejected by the user (2026-12-27); older
+     drafts have no such time. Not measured on real meetings yet. The secretary numbers all decisions from the first
      number and marks votes; nothing is pre-marked. Attendance may change during the meeting, so a
      vote can be copied from the previous decision and corrected.
      Not done yet: ranking the warnings, protocol export to DOCX/PDF.

@@ -4,6 +4,7 @@ import pytest
 from test_api import _upload, env  # noqa: F401 — env е fixture
 from test_verbatim import _Client, _draft, _protocol, _transcript
 
+from sekretar.verbatim import _Структура
 from sekretar.checks import check_votes, check_wording
 from sekretar.schema import Гласуване, Поименно, Протокол, Решение
 from sekretar.style import official, restyle, words_of
@@ -48,7 +49,9 @@ def test_черновата_е_оформена_и_решението_има_ч�
 
 def test_моделът_не_вижда_полетата_на_секретаря() -> None:
     schema = str(Протокол.model_json_schema())
-    assert "поименно" not in schema and "'номер': {'anyOf'" not in schema and "'час': {'anyOf'" not in schema
+    assert "поименно" not in schema and "'номер': {'anyOf'" not in schema
+    # Часът на гласуване при стенографския вид идва от откъса, не от модела.
+    assert "'час': {'anyOf'" not in str(_Структура.model_json_schema())
     стар = Решение.model_validate({"текст": "x"})
     assert стар.номер is None and стар.час is None
 

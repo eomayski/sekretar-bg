@@ -65,8 +65,9 @@ class Изказване(BaseModel):
 class Решение(BaseModel):
     """Едно прието решение по точка — с предложението и гласуването за него.
 
-    ``номер`` (по регистъра на органа) се въвежда от секретаря. ``час`` е мястото
-    на приемането в записа; слага го кодът, затова го няма при старите чернови.
+    ``номер`` (по регистъра на органа) се въвежда от секретаря. ``час`` е
+    приблизително кога е гласувано — началото на реда, който моделът е посочил.
+    Старите чернови го нямат.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -77,7 +78,17 @@ class Решение(BaseModel):
     отговорник: str | None = None
     срок: str | None = None
     номер: SkipJsonSchema[str | None] = None
-    час: SkipJsonSchema[str | None] = None
+    час: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _старо_поле(cls, data: object) -> object:
+        # За кратко моментът се пазеше в „гласувано“; запазен така протокол трябва да се отваря.
+        if isinstance(data, dict) and "гласувано" in data:
+            data = dict(data)
+            voted = data.pop("гласувано")
+            data["час"] = data.get("час") or voted
+        return data
 
 
 class Точка(BaseModel):

@@ -32,7 +32,7 @@ from sekretar.llm import LlmClient, LlmError, client_from_env
 from sekretar.numbers import normalize_numbers
 from sekretar.schema import РЕЗЮМЕ, Протокол, Точка
 from sekretar.spoken import mark_unsure
-from sekretar.transcript import Transcript, format_timestamp, format_transcript, load_transcript
+from sekretar.transcript import Transcript, format_timestamp, format_transcript, load_transcript, parse_timestamp
 
 # Точки 5–7 (46 000 знака) минаха наведнъж: ~18 000 токена вход + ~26 000 изход.
 MAX_CHARS_DEFAULT = 48_000
@@ -60,7 +60,8 @@ SYSTEM_PROMPT: str = """Ти си опитен секретар на колек�
 12. „решения“ съдържа по един елемент за всяко решение, прието от органа — с гласуване или с изрично общо съгласие — в реда на приемане. По една точка може да има няколко решения (например по всяко заявление или искане поотделно). Ако по точката не е прието решение или тя не е обсъждана в записа, „решения“ е празен списък. Ако само е обявено какво предстои (например „ще се изготви становище“), запиши го в „обсъждане“, а не в „решения“.
 13. „текст“ на решението казва какво е решено, с конкретните суми, срокове, номера на дела и брой документи от записа. Не измисляй номера на решения.
 14. „гласуване“: попълни „за“, „против“ и „въздържали“ само с бройки, които са казани в записа. Ако е обявено „единодушно“ или „приема се“ без възражения, „единодушно“ е true, „против“ и „въздържали“ са 0, а „за“ е null, ако бройката не е казана. Ако някой е гласувал против или се е въздържал поименно, отрази това. Ако не е ясно как е гласувано, „гласуване“ е null.
-15. Ако предложението е изменено по време на обсъждането (например с друг срок или сума) и от записа не личи коя версия е подложена на гласуване, запиши и двете версии в „обсъждане“, а в съответното поле на решението пиши „не е ясно от записа“."""
+15. Ако предложението е изменено по време на обсъждането (например с друг срок или сума) и от записа не личи коя версия е подложена на гласуване, запиши и двете версии в „обсъждане“, а в съответното поле на решението пиши „не е ясно от записа“.
+16. „час“ на решението е часът в квадратните скоби на реда, в който то се гласува: където председателят кани да се гласува, а ако покана не се чува — където се обявява резултатът или общото съгласие. Не е редът, в който предложението е направено или обсъждано. Препиши часа точно; ако не личи кога е гласувано, „час“ е null."""
 
 
 def build_user_prompt(
@@ -174,6 +175,15 @@ def merge_parts(parts: list[Протокол]) -> Протокол:
     return merged
 
 
+def _check_vote_times(протокол: Протокол, part: Transcript) -> None:
+    """Маха часа на решение, който не е начало на ред от транскрипта — моделът го е измислил."""
+    lines = {int(t.start) for t in part.turns}
+    for точка in протокол.точки:
+        for решение in точка.решения:
+            seconds = parse_timestamp((решение.час or "").strip("[] "))
+            решение.час = format_timestamp(seconds) if seconds in lines else None
+
+
 def draft_protocol(
     client: LlmClient,
     transcript: Transcript,
@@ -219,9 +229,11 @@ def draft_protocol(
         if len(parts) > 1:
             previous = last_discussed(results[-1]) if results else None
             user_prompt += "\n\n" + part_prompt(номер, len(parts), part, previous)
-        results.append(client.complete_json(
+        result = client.complete_json(
             SYSTEM_PROMPT, user_prompt, Протокол, context={"брой_точки": len(agenda)}
-        ))
+        )
+        _check_vote_times(result, part)
+        results.append(result)
     протокол = merge_parts(results) if len(results) > 1 else results[0]
     протокол.вид = РЕЗЮМЕ
     протокол.присъстващи = list(присъстващи)

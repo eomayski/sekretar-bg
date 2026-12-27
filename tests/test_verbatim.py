@@ -68,6 +68,7 @@ def test_draft_groups_by_speaker_and_point():
     assert първа.изказвания[0].резюме == "Откривам заседанието.\nТочка първа е наредбата."
     assert [и.резюме for и in втора.изказвания] == ["Точка втора, разни."]
     assert първа.решения[0].текст == "Приема наредбата."
+    assert първа.решения[0].час == "00:03"  # началото на посочения откъс
     assert client.thinking == [False, True] and client.extra_body == {}
     assert check_protocol(протокол, t) == []
 

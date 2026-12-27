@@ -326,7 +326,7 @@ function DecisionEditor({ id, title, реш, readOnly, voters, previousVote, onS
         <strong>{title}</strong>
         {seconds !== null && (
           <span>
-            <button className="time" onClick={() => onSeek(seconds)} title="Пусни оттук">▶ {реш.час}</button>
+            <button className="time" onClick={() => onSeek(seconds)} title="Пусни записа оттам, където според модела решението се гласува">▶ гласуване, около {реш.час}</button>
             <button className="time" onClick={() => onShowTime(seconds)}>към изказването</button>
           </span>
         )}
