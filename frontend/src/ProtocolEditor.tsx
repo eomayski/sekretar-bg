@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react'
 import type { Гласуване, Изказване, Поименно, Протокол, Решение, Точка } from './api'
 import { AttendanceField, type Attendance } from './AttendanceField'
 import { parseTime, splitTimes } from './time'
-import { decisionId, decisionsInOrder, decisionTitle, isUnknownVoice, numberDecisions, pointId, statementId, voters } from './protocol'
+import { decisionId, decisionsInOrder, decisionTitle, isUnknownVoice, mergePoint, numberDecisions, pointId, pointsInSequence, splitPoint, statementId, voters } from './protocol'
 
 export type Update = (change: (p: Протокол) => void) => void
 
@@ -96,6 +96,12 @@ export function ProtocolEditor({ protocol, update, readOnly, warningsByPoint, na
           <NumberDecisions count={ordered.length} first={ordered[0].реш.номер}
             onNumber={(first) => update((p) => numberDecisions(p, first))} />
         )}
+        {!readOnly && !pointsInSequence(protocol) && (
+          <div className="number-decisions">
+            <button onClick={() => update((p) => p.точки.forEach((т, i) => { т.номер = i + 1 }))}>Номерирай точките подред</button>
+            <span className="muted small">Номерата на точките не са последователни.</span>
+          </div>
+        )}
       </section>
 
       {protocol.точки.map((точка, ti) => (
@@ -111,6 +117,8 @@ export function ProtocolEditor({ protocol, update, readOnly, warningsByPoint, na
           onSeek={onSeek}
           onShowTime={onShowTime}
           change={(fn) => update((p) => fn(p.точки[ti]))}
+          onSplit={(i) => update((p) => splitPoint(p, точка.номер, i))}
+          onMerge={ti > 0 ? () => update((p) => mergePoint(p, точка.номер)) : null}
         />
       ))}
     </div>
@@ -160,9 +168,13 @@ interface PointProps {
   readOnly: boolean
   onSeek: (seconds: number) => void
   change: (fn: (т: Точка) => void) => void
+  onSplit: (statement: number) => void
+  /** null — няма предишна точка. */
+  onMerge: (() => void) | null
 }
 
-function PointEditor({ точка, verbatim, warnings, readOnly, date, voters, previousVote, onSeek, onShowTime, change }: PointProps) {
+function PointEditor({ точка, verbatim, warnings, readOnly, date, voters, previousVote, onSeek, onShowTime, change, onSplit, onMerge }: PointProps) {
+  const begins = parseTime(точка.изказвания[0]?.час ?? '')
   return (
     <section className="card point" id={pointId(точка.номер)}>
       <div className="point-head">
@@ -171,9 +183,27 @@ function PointEditor({ точка, verbatim, warnings, readOnly, date, voters, p
           className="point-title"
           value={точка.заглавие}
           readOnly={readOnly}
-          onChange={(e) => change((т) => { т.заглавие = e.target.value })}
+          placeholder="Заглавие на точката"
+          onChange={(e) => change((т) => { т.заглавие = e.target.value; т.добавена = false })}
         />
       </div>
+      {(точка.добавена || (onMerge && !readOnly)) && (
+        <div className="point-tools">
+          {точка.добавена && (
+            <>
+              <span className="badge busy" title="Не е в зададения дневен ред — проверете дали наистина е отделна точка">добавена от модела</span>
+              {begins !== null && (
+                <button className="time" onClick={() => onSeek(begins)} title="Пусни записа от началото на точката">
+                  ▶ {точка.изказвания[0].час}
+                </button>
+              )}
+              {!readOnly && <button className="time" onClick={() => change((т) => { т.добавена = false })}>потвърди</button>}
+            </>
+          )}
+          <span className="spacer" />
+          {onMerge && !readOnly && <button className="time" onClick={onMerge}>слей с предишната точка</button>}
+        </div>
+      )}
       {warnings.length > 0 && (
         <ul className="warnings">
           {warnings.map((w, i) => (
@@ -204,6 +234,7 @@ function PointEditor({ точка, verbatim, warnings, readOnly, date, voters, p
           onSeek={onSeek}
           change={(fn) => change((т) => fn(т.изказвания[i]))}
           remove={() => change((т) => { т.изказвания.splice(i, 1) })}
+          split={i > 0 ? () => onSplit(i) : null}
         />
       ))}
       {!readOnly && (
@@ -252,9 +283,11 @@ interface StatementProps {
   onSeek: (seconds: number) => void
   change: (fn: (и: Изказване) => void) => void
   remove: () => void
+  /** null — първото изказване: точката вече започва от него. */
+  split: (() => void) | null
 }
 
-function StatementEditor({ id, изк, readOnly, onSeek, change, remove }: StatementProps) {
+function StatementEditor({ id, изк, readOnly, onSeek, change, remove, split }: StatementProps) {
   const seconds = parseTime(изк.час)
   return (
     <div className="statement" id={id}>
@@ -277,6 +310,9 @@ function StatementEditor({ id, изк, readOnly, onSeek, change, remove }: State
           placeholder="говорител"
           onChange={(e) => change((и) => { и.говорител = e.target.value })}
         />
+        {!readOnly && split && (
+          <button className="time" onClick={split} title="Започни нова точка от това изказване">нова точка</button>
+        )}
         {!readOnly && (
           <button className="remove" onClick={remove} title="Премахни изказването">
             ×

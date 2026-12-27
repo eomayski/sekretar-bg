@@ -27,7 +27,7 @@ from pydantic.json_schema import SkipJsonSchema
 
 from sekretar.llm import LlmClient, LlmError
 from sekretar.numbers import normalize_numbers
-from sekretar.schema import СТЕНОГРАФСКИ, Изказване, Протокол, Решение, Точка
+from sekretar.schema import СТЕНОГРАФСКИ, Изказване, Протокол, Решение, Точка, номерирай_добавените
 from sekretar.spoken import mark_unsure
 from sekretar.style import official, words_of
 from sekretar.transcript import Transcript, Turn, format_timestamp
@@ -60,10 +60,12 @@ EDIT_PROMPT = """Ти си стенограф-редактор. Получава
 
 STRUCTURE_PROMPT = """Получаваш дневния ред и стенографския запис на заседание (или част от него). Всеки ред започва с номер на откъс. Направи две неща.
 
-1. „начала“: откъсите, в които започва обсъждането на точка от дневния ред — „точка“ е номерът от дневния ред, „откъс“ е номерът на откъса. Меродавно е обявяването от председателя („преминаваме към точка втора“). Споменаване на друга точка не е начало. Номерът, който председателят казва, може да се разминава с дневния ред — води се по темата. Ако в тази част не започва нова точка, списъкът е празен.
+1. „начала“: откъсите, в които започва обсъждането на точка от дневния ред — „точка“ е номерът от дневния ред, „откъс“ е номерът на откъса. Меродавно е обявяването от председателя („преминаваме към точка втора“). Споменаване на друга точка не е начало. Номерът, който председателят казва, може да се разминава с дневния ред — води се по темата. Ако в тази част не започва точка, списъкът е празен.
+   Дневният ред може да е непълен или да липсва. Ако председателят ясно премине към въпрос, който не е в него („следващата точка касае…“), добави точка: „точка“ е първият свободен номер след вече известните, а „заглавие“ е кратко заглавие с думите от записа. За точка от дневния ред и за вече добавена точка „заглавие“ е null. Не е нова точка: смяна на темата вътре в обсъждането; отделно заявление, преписка, оферта или друг въпрос от същата точка; откриването, проверката на кворума и почивките.
 2. „решения“: по един елемент за всяко решение, прието от органа с гласуване или с изрично общо съгласие, в реда на приемане. „откъс“ е откъсът, в който решението се гласува: където председателят кани да се гласува, а ако покана не се чува — където се обявява резултатът или общото съгласие. Не е откъсът, в който предложението е направено или обсъждано. Предложение, което не е гласувано, не е решение. Ако няма решения, списъкът е празен.
 
 За решенията:
+- „точка“ е номерът на точката, която се обсъжда, когато решението се гласува.
 - „текст“ казва какво е решено, по възможност с думите на предложението, с конкретните суми, срокове и номера от записа. Не измисляй номер на решението.
 - „гласуване“: „за“, „против“ и „въздържали“ само с бройки, казани в записа. При „единодушно“ или без възражения „единодушно“ е true, „против“ и „въздържали“ са 0, а „за“ е null, ако бройката не е казана. Ако не е ясно как е гласувано, „гласуване“ е null.
 - „предложение“ (кой какво е предложил), „отговорник“ и „срок“ са null, ако не са казани.
@@ -75,6 +77,7 @@ class _Начало(BaseModel):
 
     точка: int
     откъс: int
+    заглавие: str | None = None
 
 
 class _Решение(Решение):
@@ -95,8 +98,23 @@ class _Структура(BaseModel):
         for item in [*self.начала, *self.решения]:
             if "откъси" in context and item.откъс not in context["откъси"]:
                 raise ValueError(f"няма откъс {item.откъс} в тази част")
-            if "точки" in context and not 1 <= item.точка <= context["точки"]:
-                raise ValueError(f"няма точка {item.точка} в дневния ред")
+        if "точки" not in context:
+            return self
+        # Известните точки: зададените (без заглавие тук) и добавените в предишните части.
+        известни: dict[int, str | None] = dict(context["точки"])
+        for н in self.начала:
+            заглавие = (н.заглавие or "").strip()
+            if н.точка not in известни:
+                if н.точка < 1 or not заглавие:
+                    raise ValueError(f"точка {н.точка} не е в дневния ред — за нова точка трябва „заглавие“")
+                известни[н.точка] = заглавие
+            elif заглавие and известни[н.точка] and заглавие.casefold() != известни[н.точка].casefold():
+                raise ValueError(
+                    f"номер {н.точка} вече е на точката „{известни[н.точка]}“ — за същата точка „заглавие“ е null, "
+                    "а новата точка получава следващия свободен номер")
+        for р in self.решения:
+            if р.точка not in известни:
+                raise ValueError(f"няма точка {р.точка} — нито в дневния ред, нито в „начала“")
         return self
 
 
@@ -175,8 +193,12 @@ def _without_thinking(client: LlmClient) -> Iterator[None]:
         client.extra_body = extra
 
 
+НЕ_Е_ОБСЪЖДАНА = "Не е обсъждана в записа."
+БЕЗ_ДНЕВЕН_РЕД = "Не е зададен — точките се определят от записа."
+
+
 def _header(agenda: list[str], glossary: list[str] | None) -> str:
-    text = "ДНЕВЕН РЕД:\n" + "\n".join(f"{i}. {т}" for i, т in enumerate(agenda, start=1))
+    text = "ДНЕВЕН РЕД:\n" + ("\n".join(f"{i}. {т}" for i, т in enumerate(agenda, start=1)) or БЕЗ_ДНЕВЕН_РЕД)
     if glossary:
         text += "\n\nРЕЧНИК (имена и термини):\n" + "\n".join(f"- {t}" for t in glossary)
     return text
@@ -210,9 +232,11 @@ def draft_verbatim(
     отсъстващи: list[str] | None = None,
     on_part: Callable[[int, int], None] | None = None,
 ) -> tuple[Протокол, list[str]]:
-    """Стенографски протокол и предупрежденията от самото съставяне."""
-    if not agenda:
-        raise ValueError("Дневният ред е празен — не може да се състави протокол.")
+    """Стенографски протокол и предупрежденията от самото съставяне.
+
+    Дневният ред е подсказка: може да е непълен или празен и тогава моделът
+    добавя точките, които председателят обявява.
+    """
     pieces = mark_unsure(split_turns(transcript)).turns
     # Музика и шум излизат от разпознаването като точки без думи.
     raw = {i: normalize_numbers(p.text.strip()) for i, p in enumerate(pieces) if re.search(r"\w", p.text)}
@@ -254,17 +278,24 @@ def draft_verbatim(
     starts: dict[int, int] = {}
     decisions: list[_Решение] = []
     warnings: list[str] = []
-    current = 1
+    current = 1 if agenda else None
+    добавени: dict[int, str] = {}
+    unknown = False
     for chunk in _chunks(kept, {i: len(lines[i]) for i in kept}, _STRUCTURE_CHARS):
         next_part()
         user = f"ОРГАН: {орган}\nДАТА: {дата}\n\n{header}\n\n"
-        if chunk[0] != kept[0]:
+        if добавени:
+            user += "ТОЧКИ, ДОБАВЕНИ ДОСЕГА:\n" + "\n".join(f"{n}. {т}" for n, т in добавени.items()) + "\n\n"
+        if chunk[0] != kept[0] and current is not None:
             user += f"Това е продължение на записа. Преди него се обсъждаше точка {current}.\n\n"
         user += "ЗАПИС:\n" + "\n".join(lines[i] for i in chunk)
         try:
             found = client.complete_json(STRUCTURE_PROMPT, user, _Структура,
-                                         context={"откъси": set(chunk), "точки": len(agenda)})
+                                         context={
+                                             "откъси": set(chunk),
+                                             "точки": {**dict.fromkeys(range(1, len(agenda) + 1)), **добавени}})
         except LlmError:
+            unknown = True
             warnings.append(
                 f"Между [{format_timestamp(pieces[chunk[0]].start)}] и [{format_timestamp(pieces[chunk[-1]].end)}] "
                 "точките от дневния ред и решенията не са определени — попълнете ги ръчно."
@@ -272,32 +303,47 @@ def draft_verbatim(
             continue
         for item in found.начала:
             starts[item.откъс] = item.точка
+            if item.точка > len(agenda):
+                добавени.setdefault(item.точка, (item.заглавие or "").strip())
         decisions += found.решения
         if found.начала:
             current = max(found.начала, key=lambda н: н.откъс).точка
 
-    точки = [Точка(номер=n, заглавие=т, обсъждане="") for n, т in enumerate(agenda, start=1)]
-    point, last = 1, None  # откриването е към първата точка, докато не започне друга
+    if not agenda and not добавени:
+        добавени[1] = "Заседание"  # преходи не са намерени — секретарят дели на ръка
+    first = {точка: откъс for откъс, точка in sorted(starts.items(), reverse=True)}
+    titles = {**dict(enumerate(agenda, start=1)),
+              **dict(sorted(добавени.items(), key=lambda item: first.get(item[0], 0)))}
+    точки = {n: Точка(номер=n, заглавие=т, обсъждане="") for n, т in titles.items()}
+    # Откриването е към първата точка, докато не започне друга.
+    point, last = 1 if agenda else starts[min(starts)] if starts else 1, None
+    raw_left: list[tuple[Точка, Turn]] = []
     for i in kept:
         changed = i in starts and starts[i] != point
         point = starts.get(i, point)
-        piece, statements = pieces[i], точки[point - 1].изказвания
+        piece, statements = pieces[i], точки[point].изказвания
         if last == piece.speaker and not changed:
             statements[-1].резюме += "\n" + texts[i]
         else:
             statements.append(Изказване(час=format_timestamp(piece.start), говорител=piece.speaker, резюме=texts[i]))
         last = piece.speaker
         if i in unedited:
-            warnings.append(
-                f"Точка {point}: [{format_timestamp(piece.start)}] {piece.speaker} — моделът не редактира "
-                "този откъс и е оставен разпознатият текст."
-            )
+            raw_left.append((точки[point], piece))
     for р in decisions:
-        точки[р.точка - 1].решения.append(Решение(
+        точки[р.точка].решения.append(Решение(
             текст=official(р.текст), предложение=р.предложение and official(р.предложение), гласуване=р.гласуване,
             отговорник=р.отговорник, срок=р.срок, час=format_timestamp(pieces[р.откъс].start)))
+    номерирай_добавените(list(точки.values()), len(agenda))
+    for точка in точки.values():
+        if not unknown and not точка.изказвания and not точка.решения:
+            точка.обсъждане = НЕ_Е_ОБСЪЖДАНА
+    for точка, piece in raw_left:
+        warnings.append(
+            f"Точка {точка.номер}: [{format_timestamp(piece.start)}] {piece.speaker} — моделът не редактира "
+            "този откъс и е оставен разпознатият текст."
+        )
     if присъстващи is None:
         присъстващи = []
     протокол = Протокол(вид=СТЕНОГРАФСКИ, орган=орган, дата=дата, присъстващи=list(присъстващи),
-                        отсъстващи=list(отсъстващи or []), точки=точки)
+                        отсъстващи=list(отсъстващи or []), точки=list(точки.values()))
     return протокол, warnings

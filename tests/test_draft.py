@@ -6,7 +6,7 @@ import pytest
 
 from sekretar import draft as draft_module
 from sekretar.draft import SYSTEM_PROMPT, build_user_prompt, draft_protocol, main
-from sekretar.llm import LlmClient
+from sekretar.llm import LlmClient, LlmError
 from sekretar.schema import Протокол
 from sekretar.transcript import Transcript, Turn, load_transcript
 
@@ -134,11 +134,36 @@ def test_draft_protocol_използва_system_prompt_и_реални_имен�
     assert AGENDA[0] in user_prompt
 
 
-def test_draft_protocol_хвърля_при_празен_дневен_ред() -> None:
-    client = _StubClient(_stub_answer())
-    with pytest.raises(ValueError):
-        draft_protocol(client, _transcript(), [], "Общински съвет", "2026-03-31")
-    assert client.calls == []
+def _точка(номер: int, заглавие: str, **fields) -> dict:
+    return {"номер": номер, "заглавие": заглавие, "обсъждане": "Обсъдиха.", **fields}
+
+
+def _answer(*точки: dict) -> str:
+    return Протокол(орган="Съвет", дата="2026-03-31", присъстващи=[], отсъстващи=[], точки=list(точки)).model_dump_json()
+
+
+def test_без_дневен_ред_точките_са_от_модела() -> None:
+    client = _StubClient(_answer(_точка(1, "Бюджет"), _точка(2, "Разни")))
+    протокол = draft_protocol(client, _transcript(), [], "Съвет", "2026-03-31")
+    assert [(т.номер, т.заглавие, т.добавена) for т in протокол.точки] == [(1, "Бюджет", True), (2, "Разни", True)]
+    assert "ДНЕВЕН РЕД:\nНе е зададен" in client.calls[0][1]
+    with pytest.raises(LlmError):
+        draft_protocol(_StubClient(_answer()), _transcript(), [], "Съвет", "2026-03-31")
+
+
+def test_добавените_точки_получават_поредни_номера() -> None:
+    client = _StubClient(_answer(_точка(1, "Правна помощ"), _точка(5, "Почистване"), _точка(7, "Етични правила")))
+    протокол = draft_protocol(client, _transcript(), ["Правна помощ"], "Съвет", "2026-03-31")
+    assert [(т.номер, т.добавена) for т in протокол.точки] == [(1, False), (2, True), (3, True)]
+
+
+def test_следващата_част_знае_добавените_точки() -> None:
+    изк = {"час": "02:00", "говорител": "Иван Петров", "резюме": "Предложи."}
+    client = _PartsClient([_answer(_точка(1, "Бюджет"), _точка(2, "Хижа", изказвания=[изк])),
+                           _answer(_точка(1, "Бюджет", обсъждане=draft_module.НЕ_Е_ОБСЪЖДАНО_В_ЧАСТТА), _точка(2, "Хижа"))])
+    протокол = draft_protocol(client, _long_transcript(), ["Бюджет"], "Съвет", "2026-03-31", max_chars=3000)
+    assert "са добавени: точка 2 „Хижа“" in client.calls[1] and "се обсъждаше точка 2 „Хижа“" in client.calls[1]
+    assert [т.заглавие for т in протокол.точки] == ["Бюджет", "Хижа"]
 
 
 def test_draft_protocol_хвърля_при_празен_транскрипт() -> None:
@@ -239,30 +264,6 @@ def test_cli_пригрешка_от_llm_връща_едино(tmp_path: Path, m
 
     assert exit_code == 1
     assert not (tmp_path / "няма.json").exists()
-
-
-def test_cli_празна_агенда_връща_едино(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    monkeypatch.setattr(draft_module, "client_from_env", lambda: _StubClient(_stub_answer()))
-
-    empty_agenda = tmp_path / "празна.txt"
-    empty_agenda.write_text("\n\n", encoding="utf-8")
-
-    exit_code = main(
-        [
-            str(FIXTURES / "mock_meeting.json"),
-            "--agenda",
-            str(empty_agenda),
-            "--орган",
-            "Общински съвет",
-            "--дата",
-            "2026-03-31",
-        ]
-    )
-
-    assert exit_code == 1
-    assert "Дневният ред" in capsys.readouterr().err
 
 
 def test_фикстурата_съдържа_неразбираемо_изказване() -> None:

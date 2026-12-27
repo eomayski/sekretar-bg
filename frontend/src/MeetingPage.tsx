@@ -14,7 +14,7 @@ import {
 import { ProtocolEditor, type Update } from './ProtocolEditor'
 import { ProtocolNav } from './ProtocolNav'
 import { JobProgress } from './JobProgress'
-import { isUnknownVoice, statementId, textField } from './protocol'
+import { isUnknownVoice, statementId, textField, warningPoint } from './protocol'
 import { RedraftDialog } from './RedraftDialog'
 import { ReviewPanel } from './ReviewPanel'
 import { StatusBadge } from './StatusBadge'
@@ -131,14 +131,14 @@ export function MeetingPage({ id }: { id: number }) {
   const warningsByPoint = useMemo(() => {
     const map = new Map<number, string[]>()
     for (const w of version?.warnings ?? []) {
-      const m = w.match(/^Точка (\d+)/)
-      if (!m || w.includes('преслушайте')) continue
-      const list = map.get(Number(m[1])) ?? []
+      const номер = draft && !w.includes('преслушайте') ? warningPoint(draft, w) : null
+      if (номер === null) continue
+      const list = map.get(номер) ?? []
       list.push(w)
-      map.set(Number(m[1]), list)
+      map.set(номер, list)
     }
     return map
-  }, [version])
+  }, [version, draft])
 
   const changeTranscript = useCallback((change: (t: Transcript) => Transcript) => {
     setTranscript((prev) => (prev ? change(prev) : prev))

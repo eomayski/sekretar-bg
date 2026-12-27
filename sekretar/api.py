@@ -411,8 +411,8 @@ def create_app(
         session: SessionDep,
         organization: Annotated[str, Form()],
         date: Annotated[str, Form(description="ГГГГ-ММ-ДД")],
-        agenda: Annotated[str, Form(description="по една точка на ред")],
         recording: Annotated[UploadFile, File()],
+        agenda: Annotated[str, Form(description="по една точка на ред; празен — точките ги определя моделът")] = "",
         present: Annotated[str | None, Form(description="по едно име на ред")] = None,
         absent: Annotated[str | None, Form()] = None,
         transcript: Annotated[UploadFile | None, File(description="готов транскрипт — без ASR")] = None,
@@ -425,8 +425,6 @@ def create_app(
         if not _DATE_RE.match(date):
             raise HTTPException(422, "Датата трябва да е във формат ГГГГ-ММ-ДД.")
         points = _lines(agenda)
-        if not points:
-            raise HTTPException(422, "Дневният ред е празен.")
         transcript_data: dict[str, Any] | None = None
         if transcript is not None:
             try:

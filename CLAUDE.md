@@ -73,6 +73,11 @@ must be in Bulgarian.
      ```
    - `изказвания` make every statement traceable to a transcript line (time + speaker);
      `sekretar/checks.py` flags mismatches and Latin-script words for the secretary.
+   - The agenda is a hint, not a frame (2026-12-27): it may be incomplete or empty. The model adds a point
+     only when the chair clearly moves to another matter; code numbers the added ones after the given ones and
+     marks them (`Точка.добавена`, hidden from the model) until the secretary confirms. Given points that were
+     not discussed stay. In the editor a statement can start a new point and a point can be merged with the
+     previous one. Not measured with a model yet: run 19.07.2023 without its agenda and compare.
    - Attendance (`присъстващи`/`отсъстващи`) is an input from the quorum check, not
      extracted by the LLM: recordings often start after the roll call.
    - Long meetings: map-reduce by **time**, not by agenda item (a 2 h 10 min meeting

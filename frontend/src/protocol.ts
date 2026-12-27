@@ -1,5 +1,5 @@
 // Помощни функции върху протокола и транскрипта.
-import type { Протокол, Решение } from './api'
+import type { Протокол, Решение, Точка } from './api'
 import { parseTime } from './time'
 
 /** Етикет на неразпознат глас от diarization (`SPEAKER_08`). */
@@ -10,6 +10,51 @@ export const statementId = (номер: number, i: number) => `изказван�
 
 export const pointId = (номер: number) => `точка-${номер}`
 export const decisionId = (номер: number, k: number) => `решение-${номер}-${k}`
+
+/** Започва нова точка от изказване ``i``: то, следващите и решенията, гласувани след него, минават в нея. */
+export function splitPoint(p: Протокол, номер: number, i: number) {
+  const at = p.точки.findIndex((т) => т.номер === номер)
+  const from = p.точки[at]
+  const start = parseTime(from.изказвания[i].час)
+  const later = (р: Решение) => {
+    const time = parseTime(р.час ?? '')
+    return start !== null && time !== null && time >= start
+  }
+  p.точки.splice(at + 1, 0, {
+    номер: Math.max(...p.точки.map((т) => т.номер)) + 1,
+    заглавие: '', обсъждане: '', добавена: false,
+    изказвания: from.изказвания.splice(i),
+    решения: from.решения.filter(later),
+  })
+  from.решения = from.решения.filter((р) => !later(р))
+}
+
+/** Слива точката с предишната; заглавието на предишната остава. */
+export function mergePoint(p: Протокол, номер: number) {
+  const at = p.точки.findIndex((т) => т.номер === номер)
+  if (at < 1) return
+  const [into, from] = [p.точки[at - 1], p.точки[at]]
+  into.изказвания.push(...from.изказвания)
+  into.решения.push(...from.решения)
+  into.обсъждане = [into, from].map((т) => т.обсъждане).filter((t) => t && t !== NOT_DISCUSSED).join('\n\n')
+  p.точки.splice(at, 1)
+}
+
+/** sekretar/verbatim.py: НЕ_Е_ОБСЪЖДАНА */
+const NOT_DISCUSSED = 'Не е обсъждана в записа.'
+
+export const pointsInSequence = (p: Протокол) => p.точки.every((т, i) => т.номер === i + 1)
+
+/** Точката на предупреждение: по часа на изказването, защото номерата се сменят при делене и сливане. */
+export function warningPoint(p: Протокол, warning: string): number | null {
+  const m = warning.match(/^Точка (\d+)/)
+  if (!m) return null
+  const time = warning.match(/\[(\d+(?::\d+){1,2})\]/)?.[1]
+  const numbered = p.точки.find((т) => т.номер === Number(m[1]))
+  const has = (т?: Точка) => т?.изказвания.some((и) => и.час === time)
+  if (has(numbered)) return numbered!.номер
+  return (p.точки.find(has) ?? numbered ?? p.точки[0])?.номер ?? null
+}
 
 export interface DecisionPlace {
   номер: number

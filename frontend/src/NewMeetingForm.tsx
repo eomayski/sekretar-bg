@@ -85,8 +85,8 @@ export function NewMeetingForm({ onCreated }: { onCreated: (m: Meeting) => void 
         <input type="date" name="date" required />
       </label>
       <label>
-        Дневен ред <span className="hint">— по една точка на ред</span>
-        <textarea name="agenda" rows={6} required />
+        Дневен ред <span className="hint">— по една точка на ред; може да е непълен или празен, тогава моделът добавя точките</span>
+        <textarea name="agenda" rows={6} />
       </label>
       {members.length > 0 ? (
         <>

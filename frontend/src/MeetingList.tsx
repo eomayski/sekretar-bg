@@ -76,7 +76,7 @@ export function MeetingList() {
                     <a href={`#/meetings/${m.id}`}>{m.date}</a>
                   </td>
                   <td>{m.organization_name}</td>
-                  <td>{m.agenda.length}</td>
+                  <td>{m.agenda.length || '—'}</td>
                   <td>
                     <StatusBadge status={m.status} />
                     {job && <JobProgress job={job} compact />}

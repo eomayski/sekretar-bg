@@ -127,6 +127,7 @@ button.time.inline { padding: 0 0.15rem; font-size: inherit; }
 
 .point-head { display: flex; gap: 0.5rem; align-items: flex-start; margin-bottom: 0.5rem; }
 .point-number { font-size: 1.2rem; font-weight: 700; padding-top: 0.25rem; }
+.point-tools { display: flex; gap: 0.5rem; align-items: center; margin-bottom: 0.5rem; }
 .point-title { font-weight: 600; font-size: 1rem; border-color: transparent; }
 .point-title:hover { border-color: var(--line); }
 
