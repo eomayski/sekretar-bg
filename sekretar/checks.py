@@ -11,9 +11,10 @@ import re
 from difflib import SequenceMatcher
 
 from sekretar.proofread import same_word
-from sekretar.schema import СТЕНОГРАФСКИ, Протокол, Точка
+from sekretar.schema import СТЕНОГРАФСКИ, Гласуване, Протокол, Точка
 from sekretar.spoken import Spoken, is_number_word, spoken_numbers
-from sekretar.transcript import Transcript, format_timestamp
+from sekretar.style import SPOKEN, restyle
+from sekretar.transcript import Transcript, format_timestamp, parse_timestamp
 
 # Дума на латиница от поне три букви — признак за отклонение към друг език
 # („работната groupe“). Термините от речника (UIA и т.н.) са разрешени.
@@ -44,7 +45,7 @@ def check_statements(
             speakers = by_time.get(изказване.час.strip())
             if speakers is None and протокол.вид == СТЕНОГРАФСКИ:
                 # При нова точка изказването започва по средата на реда.
-                at = _seconds(изказване.час)
+                at = parse_timestamp(изказване.час)
                 speakers = {
                     names.get(t.speaker, t.speaker) for t in transcript.turns
                     if at is not None and t.text.strip() and int(t.start) <= at <= t.end
@@ -90,6 +91,23 @@ def check_latin(протокол: Протокол, glossary: list[str] | None =
     return warnings
 
 
+def _named_votes(where: str, г: Гласуване, присъстващи: list[str]) -> list[str]:
+    """Поименното гласуване срещу бройките и присъстващите."""
+    assert г.поименно is not None
+    warnings: list[str] = []
+    groups = {"за": г.поименно.за, "против": г.поименно.против, "въздържали се": г.поименно.въздържали}
+    everyone = [name for names in groups.values() for name in names]
+    counts = {"за": г.за, "против": г.против, "въздържали се": г.въздържали}
+    for label, names in groups.items():
+        if counts[label] is not None and counts[label] != len(names):
+            warnings.append(f"{where}: „{label}“ са {counts[label]}, а поименно са отбелязани {len(names)}.")
+    if twice := sorted({n for n in everyone if everyone.count(n) > 1}):
+        warnings.append(f"{where}: отбелязани са с повече от един глас: {', '.join(twice)}.")
+    if absent := [n for n in dict.fromkeys(everyone) if n not in присъстващи]:
+        warnings.append(f"{where}: гласували са хора, които не са сред присъстващите: {', '.join(absent)}.")
+    return warnings
+
+
 def check_votes(протокол: Протокол) -> list[str]:
     """Гласувания, които не се връзват с присъстващите или сами със себе си.
 
@@ -100,12 +118,19 @@ def check_votes(протокол: Протокол) -> list[str]:
     """
     present = len(протокол.присъстващи)
     warnings: list[str] = []
+    numbers: dict[str, int] = {}
     for точка in протокол.точки:
         for k, решение in enumerate(точка.решения, start=1):
             г = решение.гласуване
+            where = f"Точка {точка.номер}, решение {k}"
+            if решение.номер:
+                numbers[решение.номер.strip()] = numbers.get(решение.номер.strip(), 0) + 1
+                if numbers[решение.номер.strip()] == 2:
+                    warnings.append(f"{where}: номер {решение.номер} вече е използван.")
             if г is None:
                 continue
-            where = f"Точка {точка.номер}, решение {k}"
+            if г.поименно:
+                warnings += _named_votes(where, г, протокол.присъстващи)
             if г.единодушно and (г.против or г.въздържали):
                 warnings.append(f"{where}: отбелязано е „единодушно“, но има гласове против или въздържали се.")
                 continue
@@ -121,19 +146,6 @@ def check_votes(протокол: Протокол) -> list[str]:
             elif present and total > present:
                 warnings.append(f"{where}: гласовете ({counts}) са повече от присъстващите ({present}).")
     return warnings
-
-
-def _seconds(час: str) -> float | None:
-    """„MM:SS“ или „H:MM:SS“ -> секунди; ``None`` при друг формат."""
-    try:
-        parts = [int(p) for p in час.strip().split(":")]
-    except ValueError:
-        return None
-    if len(parts) == 2:
-        return parts[0] * 60 + parts[1]
-    if len(parts) == 3:
-        return parts[0] * 3600 + parts[1] * 60 + parts[2]
-    return None
 
 
 def check_audio(
@@ -158,7 +170,7 @@ def check_audio(
     common = {w.word.strip(".,?!").lower() for w in transcript.words if w.word[:1].islower()}
     warnings: list[str] = []
     for точка in протокол.точки:
-        starts = [_seconds(i.час) for i in точка.изказвания]
+        starts = [parse_timestamp(i.час) for i in точка.изказвания]
         for k, изказване in enumerate(точка.изказвания):
             start = starts[k]
             if start is None:
@@ -240,7 +252,7 @@ def check_numbers(
     if not spoken:
         return []
     known = {n for text in [протокол.дата, *(glossary or []), *(т.заглавие for т in протокол.точки)] for n in _numbers(text)}
-    starts = sorted({s for т in протокол.точки for i in т.изказвания if (s := _seconds(i.час)) is not None})
+    starts = sorted({s for т in протокол.точки for i in т.изказвания if (s := parse_timestamp(i.час)) is not None})
     warnings: list[str] = []
 
     def unclear(точка: Точка, heard: list[Spoken]) -> None:
@@ -271,7 +283,7 @@ def check_numbers(
     for точка in протокол.точки:
         spans: list[tuple[float, float]] = []
         for изказване in точка.изказвания:
-            start = _seconds(изказване.час)
+            start = parse_timestamp(изказване.час)
             if start is None:
                 continue
             end = next((s for s in starts if s > start), float("inf"))
@@ -318,19 +330,21 @@ def check_wording(
     """
     if протокол.вид != СТЕНОГРАФСКИ or not transcript.words:
         return []
-    untouched = machine and {(и.час, и.резюме) for т in machine.точки for и in т.изказвания}
-    starts = sorted({s for т in протокол.точки for и in т.изказвания if (s := _seconds(и.час)) is not None})
+    # Оправеното само по оформление пак е текст на модела.
+    untouched = machine and {
+        (и.час, и.резюме) for p in (machine, restyle(machine, transcript)) for т in p.точки for и in т.изказвания}
+    starts = sorted({s for т in протокол.точки for и in т.изказвания if (s := parse_timestamp(и.час)) is not None})
     heard = sorted(transcript.words, key=lambda w: w.start)
     warnings: list[str] = []
     for точка in протокол.точки:
         for изказване in точка.изказвания:
-            start = _seconds(изказване.час)
+            start = parse_timestamp(изказване.час)
             if start is None or (untouched is not None and (изказване.час, изказване.резюме) not in untouched):
                 continue
             end = next((s for s in starts if s > start), float("inf"))
             said = [(t, w.start) for w in heard if start <= w.start < end for t in re.findall(r"\w+", w.word.lower())]
-            raw = [t for t, _ in said]
-            text = re.findall(r"\w+", изказване.резюме.lower())
+            raw = [SPOKEN.get(t, t) for t, _ in said]
+            text = [SPOKEN.get(t, t) for t in re.findall(r"\w+", изказване.резюме.lower())]
             added: list[str] = []
             omitted: list[str] = []
             for op, a, b, c, d in SequenceMatcher(None, raw, text, autojunk=False).get_opcodes():

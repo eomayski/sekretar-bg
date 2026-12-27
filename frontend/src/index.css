@@ -182,7 +182,7 @@ button.edit-para:hover:not(:disabled) { color: var(--accent); }
 .voice-links > div { margin: 0.15rem 0; }
 .voice-links .muted { margin-right: 0.3rem; }
 @keyframes flash { from { background: var(--now); } to { background: transparent; } }
-.statement.flash { animation: flash 2.5s ease-out; border-left-color: var(--accent); }
+.statement.flash, .decision.flash, .point.flash { animation: flash 2.5s ease-out; border-left-color: var(--accent); }
 
 .job-progress-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 0.35rem; }
 .bar { height: 8px; border-radius: 999px; background: var(--accent-soft); overflow: hidden; margin-bottom: 0.3rem; }
@@ -230,3 +230,26 @@ ul.members { columns: 3 14rem; margin: 0; padding: 0; list-style: none; }
 .suggestion { background: var(--accent-soft); border-radius: 6px; padding: 0.5rem 0.8rem; margin-bottom: 0.7rem; }
 .suggestion p { margin: 0.2rem 0; }
 .members button { margin-left: 0.4rem; padding: 0.05rem 0.5rem; }
+
+/* Навигация в протокола и гласуване */
+.protocol-nav { position: sticky; top: -0.8rem; z-index: 3; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 0.4rem 0.6rem; margin-bottom: 0.8rem; box-shadow: 0 2px 6px rgb(0 0 0 / 8%); }
+.nav-bar { display: flex; gap: 0.35rem; align-items: center; flex-wrap: wrap; }
+.nav-step { display: inline-flex; gap: 0.35rem; align-items: center; margin-right: 0.8rem; }
+.nav-step label { display: inline-flex; gap: 0.35rem; align-items: center; white-space: nowrap; }
+.nav-step input { width: 2.9rem; text-align: center; font-variant-numeric: tabular-nums; }
+.contents { margin-top: 0.5rem; }
+.contents-list { max-height: 40vh; overflow-y: auto; margin-top: 0.4rem; }
+.contents-point, .contents-row { display: block; width: 100%; text-align: left; border-color: transparent; background: none; }
+.contents-point { font-weight: 600; margin-top: 0.4rem; }
+.contents-row { display: flex; gap: 0.6rem; font-size: 0.85rem; padding: 0.15rem 0.6rem; }
+.contents-row.is-decision { background: var(--ok-soft); color: var(--ok); }
+.contents-time { color: var(--muted); min-width: 3.6rem; font-variant-numeric: tabular-nums; }
+.decision-head { gap: 0.6rem; }
+.decision-number { display: inline-flex; gap: 0.3rem; align-items: center; }
+.decision-number input, .number-decisions input { width: 5.5rem; }
+.number-decisions { display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; margin-top: 0.6rem; }
+.named-actions { display: flex; gap: 0.4rem; align-items: center; flex-wrap: wrap; margin-bottom: 0.5rem; }
+.named { margin-bottom: 0.5rem; }
+.named ul { list-style: none; padding: 0; columns: 2; }
+.named li { display: flex; justify-content: space-between; gap: 0.5rem; padding: 0.1rem 0; break-inside: avoid; }
+.named select { width: auto; }

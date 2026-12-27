@@ -1,7 +1,8 @@
-import type { ReactNode } from 'react'
-import type { Гласуване, Изказване, Протокол, Решение, Точка } from './api'
+import { useState, type ReactNode } from 'react'
+import type { Гласуване, Изказване, Поименно, Протокол, Решение, Точка } from './api'
+import { AttendanceField, type Attendance } from './AttendanceField'
 import { parseTime, splitTimes } from './time'
-import { isUnknownVoice, statementId } from './protocol'
+import { decisionId, decisionsInOrder, decisionTitle, isUnknownVoice, numberDecisions, pointId, statementId, voters } from './protocol'
 
 export type Update = (change: (p: Протокол) => void) => void
 
@@ -11,7 +12,10 @@ interface Props {
   readOnly: boolean
   warningsByPoint: Map<number, string[]>
   names: string[]
+  members: string[]
   onSeek: (seconds: number) => void
+  /** Към изказването, в което е казаното в този момент. */
+  onShowTime: (seconds: number) => void
 }
 
 const lines = (text: string) => text.split('\n').map((l) => l.trim()).filter(Boolean)
@@ -43,7 +47,13 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   )
 }
 
-export function ProtocolEditor({ protocol, update, readOnly, warningsByPoint, names, onSeek }: Props) {
+export function ProtocolEditor({ protocol, update, readOnly, warningsByPoint, names, members, onSeek, onShowTime }: Props) {
+  const ordered = decisionsInOrder(protocol)
+  const canVote = voters(protocol, members)
+  const previousVote = (номер: number, k: number): Поименно | null => {
+    const at = ordered.findIndex((d) => d.номер === номер && d.k === k)
+    return ordered.slice(0, at).findLast((d) => d.реш.гласуване?.поименно)?.реш.гласуване?.поименно ?? null
+  }
   return (
     <div className="protocol">
       <datalist id="names">
@@ -63,6 +73,7 @@ export function ProtocolEditor({ protocol, update, readOnly, warningsByPoint, na
         <div className="two">
           <Field label="Присъстващи (по едно име на ред)">
             <textarea
+              key={protocol.присъстващи.join()}
               defaultValue={protocol.присъстващи.join('\n')}
               readOnly={readOnly}
               onBlur={(e) => update((p) => { p.присъстващи = lines(e.target.value) })}
@@ -70,12 +81,21 @@ export function ProtocolEditor({ protocol, update, readOnly, warningsByPoint, na
           </Field>
           <Field label="Отсъстващи">
             <textarea
+              key={protocol.отсъстващи.join()}
               defaultValue={protocol.отсъстващи.join('\n')}
               readOnly={readOnly}
               onBlur={(e) => update((p) => { p.отсъстващи = lines(e.target.value) })}
             />
           </Field>
         </div>
+        {!readOnly && protocol.присъстващи.length === 0 && members.length > 0 && (
+          <FillAttendance members={members} onFill={(present, absent) =>
+            update((p) => { p.присъстващи = present; p.отсъстващи = absent })} />
+        )}
+        {!readOnly && ordered.length > 0 && (
+          <NumberDecisions count={ordered.length} first={ordered[0].реш.номер}
+            onNumber={(first) => update((p) => numberDecisions(p, first))} />
+        )}
       </section>
 
       {protocol.точки.map((точка, ti) => (
@@ -85,7 +105,11 @@ export function ProtocolEditor({ protocol, update, readOnly, warningsByPoint, na
           verbatim={protocol.вид === 'стенографски'}
           warnings={warningsByPoint.get(точка.номер) ?? []}
           readOnly={readOnly}
+          date={protocol.дата}
+          voters={canVote}
+          previousVote={previousVote}
           onSeek={onSeek}
+          onShowTime={onShowTime}
           change={(fn) => update((p) => fn(p.точки[ti]))}
         />
       ))}
@@ -93,7 +117,43 @@ export function ProtocolEditor({ protocol, update, readOnly, warningsByPoint, na
   )
 }
 
+/** Присъствието по членове, ако не е въведено при качването. */
+function FillAttendance({ members, onFill }: { members: string[]; onFill: (present: string[], absent: string[]) => void }) {
+  const [value, setValue] = useState<Attendance>({})
+  const marked = (state: string) => members.filter((m) => value[m] === state)
+  const [present, absent] = [marked('присъства'), marked('отсъства')]
+  return (
+    <details className="fill-attendance">
+      <summary>Отбележи присъствието по членове</summary>
+      <AttendanceField members={members} value={value} onChange={setValue} />
+      <button className="primary" disabled={present.length + absent.length < members.length || present.length === 0}
+        onClick={() => onFill(present, absent)}>
+        Попълни в протокола
+      </button>
+    </details>
+  )
+}
+
+function NumberDecisions({ count, first, onNumber }: { count: number; first: string | null; onNumber: (first: number) => void }) {
+  const [value, setValue] = useState(first ?? '')
+  const valid = /^[1-9]\d*$/.test(value.trim())
+  return (
+    <div className="number-decisions">
+      <label>
+        Първо решение №{' '}
+        <input value={value} inputMode="numeric" placeholder="219" onChange={(e) => setValue(e.target.value)} />
+      </label>
+      <button disabled={!valid} onClick={() => onNumber(Number(value))}>Номерирай всички ({count})</button>
+      <span className="muted small">Подред на приемането; всеки номер може да се поправи отделно.</span>
+    </div>
+  )
+}
+
 interface PointProps {
+  date: string
+  voters: string[]
+  previousVote: (номер: number, k: number) => Поименно | null
+  onShowTime: (seconds: number) => void
   точка: Точка
   verbatim: boolean
   warnings: string[]
@@ -102,9 +162,9 @@ interface PointProps {
   change: (fn: (т: Точка) => void) => void
 }
 
-function PointEditor({ точка, verbatim, warnings, readOnly, onSeek, change }: PointProps) {
+function PointEditor({ точка, verbatim, warnings, readOnly, date, voters, previousVote, onSeek, onShowTime, change }: PointProps) {
   return (
-    <section className="card point" id={`точка-${точка.номер}`}>
+    <section className="card point" id={pointId(точка.номер)}>
       <div className="point-head">
         <span className="point-number">{точка.номер}.</span>
         <textarea
@@ -157,9 +217,14 @@ function PointEditor({ точка, verbatim, warnings, readOnly, onSeek, change 
       {точка.решения.map((реш, k) => (
         <DecisionEditor
           key={k}
-          number={k + 1}
+          id={decisionId(точка.номер, k)}
+          title={decisionTitle(реш, date)}
           реш={реш}
           readOnly={readOnly}
+          voters={voters}
+          previousVote={previousVote(точка.номер, k)}
+          onSeek={onSeek}
+          onShowTime={onShowTime}
           change={(fn) => change((т) => fn(т.решения[k]))}
           remove={() => change((т) => { т.решения.splice(k, 1) })}
         />
@@ -169,7 +234,7 @@ function PointEditor({ точка, verbatim, warnings, readOnly, onSeek, change 
           className="add"
           onClick={() =>
             change((т) => {
-              т.решения.push({ текст: '', предложение: null, гласуване: null, отговорник: null, срок: null })
+              т.решения.push({ текст: '', предложение: null, гласуване: null, отговорник: null, срок: null, номер: null, час: null })
             })
           }
         >
@@ -224,14 +289,20 @@ function StatementEditor({ id, изк, readOnly, onSeek, change, remove }: State
 }
 
 interface DecisionProps {
-  number: number
+  id: string
+  title: string
+  voters: string[]
+  previousVote: Поименно | null
+  onSeek: (seconds: number) => void
+  onShowTime: (seconds: number) => void
   реш: Решение
   readOnly: boolean
   change: (fn: (р: Решение) => void) => void
   remove: () => void
 }
 
-function DecisionEditor({ number, реш, readOnly, change, remove }: DecisionProps) {
+function DecisionEditor({ id, title, реш, readOnly, voters, previousVote, onSeek, onShowTime, change, remove }: DecisionProps) {
+  const seconds = реш.час ? parseTime(реш.час) : null
   const vote = реш.гласуване
   const setVote = (fn: (г: Гласуване) => void) =>
     change((р) => {
@@ -250,9 +321,21 @@ function DecisionEditor({ number, реш, readOnly, change, remove }: DecisionPr
     </label>
   )
   return (
-    <div className="decision">
+    <div className="decision" id={id}>
       <div className="decision-head">
-        <strong>Решение {number}</strong>
+        <strong>{title}</strong>
+        {seconds !== null && (
+          <span>
+            <button className="time" onClick={() => onSeek(seconds)} title="Пусни оттук">▶ {реш.час}</button>
+            <button className="time" onClick={() => onShowTime(seconds)}>към изказването</button>
+          </span>
+        )}
+        <span className="spacer" />
+        <label className="decision-number">
+          №
+          <input value={реш.номер ?? ''} readOnly={readOnly} aria-label="Номер на решението"
+            onChange={(e) => change((р) => { р.номер = orNull(e.target.value) })} />
+        </label>
         {!readOnly && (
           <button className="remove" onClick={remove} title="Премахни решението">
             ×
@@ -277,7 +360,7 @@ function DecisionEditor({ number, реш, readOnly, change, remove }: DecisionPr
             disabled={readOnly}
             onChange={(e) =>
               change((р) => {
-                р.гласуване = e.target.checked ? { за: null, против: null, въздържали: null, единодушно: false } : null
+                р.гласуване = e.target.checked ? { за: null, против: null, въздържали: null, единодушно: false, поименно: null } : null
               })
             }
           />
@@ -308,6 +391,17 @@ function DecisionEditor({ number, реш, readOnly, change, remove }: DecisionPr
           </>
         )}
       </div>
+      {vote && (
+        <NamedVote vote={vote} voters={voters} previous={previousVote} readOnly={readOnly}
+          onChange={(named) => setVote((г) => {
+            г.поименно = named
+            if (!named) return
+            г.за = named.за.length
+            г.против = named.против.length
+            г.въздържали = named.въздържали.length
+            г.единодушно = named.за.length > 0 && !named.против.length && !named.въздържали.length
+          })} />
+      )}
       <div className="two">
         <Field label="Отговорник">
           <input value={реш.отговорник ?? ''} readOnly={readOnly} list="names" onChange={(e) => change((р) => { р.отговорник = orNull(e.target.value) })} />
@@ -317,5 +411,65 @@ function DecisionEditor({ number, реш, readOnly, change, remove }: DecisionPr
         </Field>
       </div>
     </div>
+  )
+}
+
+const VOTES: [keyof Поименно, string][] = [['за', 'за'], ['против', 'против'], ['въздържали', 'въздържал се']]
+
+/** Поименно гласуване. Нищо не е отбелязано предварително — списъкът има правна стойност. */
+function NamedVote({ vote, voters, previous, readOnly, onChange }: {
+  vote: Гласуване
+  voters: string[]
+  previous: Поименно | null
+  readOnly: boolean
+  onChange: (named: Поименно | null) => void
+}) {
+  const named = vote.поименно
+  if (!named) {
+    if (readOnly) return null
+    if (!voters.length) return <p className="muted small">За поименно гласуване първо попълнете присъстващите в началото на протокола.</p>
+    return (
+      <div className="named-actions">
+        <span className="muted small">Поименно:</span>
+        <button className="small" onClick={() => onChange({ за: voters, против: [], въздържали: [] })}>
+          всички присъстващи ({voters.length}) „за“
+        </button>
+        {previous && <button className="small" onClick={() => onChange(structuredClone(previous))}>като предишното решение</button>}
+        <button className="small" onClick={() => onChange({ за: [], против: [], въздържали: [] })}>отбележи поотделно</button>
+      </div>
+    )
+  }
+  const everyone = [...new Set([...voters, ...named.за, ...named.против, ...named.въздържали])]
+  const choose = (name: string, key: keyof Поименно | null) => {
+    const next: Поименно = { за: [], против: [], въздържали: [] }
+    // Подредбата остава тази на присъстващите.
+    for (const n of everyone) {
+      const now = n === name ? key : VOTES.find(([k]) => named[k].includes(n))?.[0]
+      if (now) next[now].push(n)
+    }
+    onChange(next)
+  }
+  const total = named.за.length + named.против.length + named.въздържали.length
+  return (
+    <details className="named" open={total === 0}>
+      <summary>
+        Гласували поименно: {total}
+        {VOTES.map(([k, label]) => named[k].length > 0 && ` · ${label} ${named[k].length}`)}
+      </summary>
+      <ul>
+        {everyone.map((name) => (
+          <li key={name}>
+            <span>{name}</span>
+            <select aria-label={`Глас на ${name}`} disabled={readOnly}
+              value={VOTES.find(([k]) => named[k].includes(name))?.[0] ?? ''}
+              onChange={(e) => choose(name, (e.target.value || null) as keyof Поименно | null)}>
+              <option value="">не е гласувал</option>
+              {VOTES.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+            </select>
+          </li>
+        ))}
+      </ul>
+      {!readOnly && <button className="small" onClick={() => onChange(null)}>Махни поименния списък</button>}
+    </details>
   )
 }

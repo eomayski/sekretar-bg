@@ -12,6 +12,7 @@ import {
   type ЗаПреглед,
 } from './api'
 import { ProtocolEditor, type Update } from './ProtocolEditor'
+import { ProtocolNav } from './ProtocolNav'
 import { JobProgress } from './JobProgress'
 import { isUnknownVoice, statementId, textField } from './protocol'
 import { RedraftDialog } from './RedraftDialog'
@@ -172,24 +173,55 @@ export function MeetingPage({ id }: { id: number }) {
     return map
   }, [draft])
 
-  const goToStatement = (номер: number, i: number) => {
+  const goTo = (elementId: string) => {
     setTab('protocol')
     setTimeout(() => {
-      const element = document.getElementById(statementId(номер, i))
+      const element = document.getElementById(elementId)
       if (!element) return
       // Само дясната колона — scrollIntoView мести и цялата страница.
       const pane = element.closest('.right')
       if (pane) {
         const r = element.getBoundingClientRect()
         const box = pane.getBoundingClientRect()
-        pane.scrollTo({ top: pane.scrollTop + r.top - box.top - (box.height - r.height) / 2, behavior: 'smooth' })
+        // Под лентата с навигацията: дългото започва от горе, краткото е в средата.
+        const nav = (pane.querySelector('.protocol-nav')?.getBoundingClientRect().height ?? 0) + 12
+        const gap = Math.max(nav, nav + (box.height - nav - r.height) / 2)
+        const by = r.top - box.top - gap
+        // Плавно само наблизо: през стотици изказвания превъртането е бавно.
+        pane.scrollTo({ top: pane.scrollTop + by, behavior: Math.abs(by) < 2 * box.height ? 'smooth' : 'auto' })
       } else {
         element.scrollIntoView({ block: 'center', behavior: 'smooth' })
       }
-      document.querySelectorAll('.statement.flash').forEach((e) => e.classList.remove('flash'))
+      document.querySelectorAll('.flash').forEach((e) => e.classList.remove('flash'))
       void element.offsetWidth // анимацията тръгва отначало
       element.classList.add('flash')
     }, 50)
+  }
+
+  const goToStatement = (номер: number, i: number) => goTo(statementId(номер, i))
+
+  const [styling, setStyling] = useState(false)
+  const latestDraft = useRef(draft)
+  useEffect(() => {
+    latestDraft.current = draft
+  }, [draft])
+  const restyle = async () => {
+    if (!draft) return
+    setStyling(true)
+    try {
+      const styled = await api.restyleProtocol(id, draft)
+      if (latestDraft.current !== draft) {
+        // Междувременните редакции не бива да се загубят.
+        setError('Протоколът беше променен, докато се оформяше. Натиснете „Оформи съкращенията“ отново.')
+      } else if (JSON.stringify(styled) !== JSON.stringify(draft)) {
+        setDraft(styled)
+        setDirty(true)
+      }
+    } catch (e) {
+      fail(e)
+    } finally {
+      setStyling(false)
+    }
   }
 
   // Маркиран текст вляво → изказването в протокола, което покрива този момент.
@@ -483,6 +515,16 @@ export function MeetingPage({ id }: { id: number }) {
                 </button>
               </div>
               {tab === 'protocol' ? (
+                <>
+                <ProtocolNav protocol={draft} onGo={goTo} />
+                {draft.вид === 'стенографски' && !readOnly && (
+                  <p className="muted small">
+                    <button className="small" onClick={restyle} disabled={styling}>
+                      {styling ? 'Оформя…' : 'Оформи съкращенията'}
+                    </button>{' '}
+                    „член 36, алинея 4“ → „чл. 36, ал. 4“, „тая“ → „тази“, „2 дни“ → „два дни“. Новите чернови са оформени вече.
+                  </p>
+                )}
                 <ProtocolEditor
                   key={version?.version}
                   protocol={draft}
@@ -490,8 +532,11 @@ export function MeetingPage({ id }: { id: number }) {
                   readOnly={readOnly}
                   warningsByPoint={warningsByPoint}
                   names={names}
+                  members={meeting.members}
                   onSeek={seek}
+                  onShowTime={selectTime}
                 />
+                </>
               ) : (
                 <ReviewPanel
                   protocol={draft}

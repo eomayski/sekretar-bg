@@ -136,7 +136,19 @@ must be in Bulgarian.
      Measured on ВАдвС 03.08.2026 (7 h 41 min, ~2 h of it music in the breaks): one speaker — 89 %
      of the protocol's words covered, 93 % of ours are in it; a debate — 82 % / 69 % (the
      stenographer cut more). Editing takes ~2.5 min per 10 min of speech.
-     Not done yet: decision numbers, named votes, attendance that changes during the meeting.
+     Compared with the official protocol (2026-12-27, whole draft, the recorded part only): 85 % of the
+     protocol's words are in the draft, the speaker is right for 95 % of the matched words, 5 of 5
+     recorded decisions found (the recording ends before the last nine). Weakest: numbers misheard by
+     the ASR (articles of laws), people whose voice was merged into another cluster, 280 warnings.
+   - `sekretar/style.py` (code, not the model) writes references as the official protocols do: „чл. 36,
+     ал. 4“, „§ 3“, „тази“ for „тая“, small counts with the word that was heard („две или три дни“).
+     Applied to new verbatim drafts; for older ones the editor has „Оформи съкращенията“ (not saved
+     until the secretary saves).
+   - Decisions have `номер`, `час` and `гласуване.поименно`. The model never sees number and named votes
+     (`SkipJsonSchema`); `час` is set by code. The secretary numbers all decisions from the first
+     number and marks votes; nothing is pre-marked. Attendance may change during the meeting, so a
+     vote can be copied from the previous decision and corrected.
+     Not done yet: ranking the warnings, protocol export to DOCX/PDF.
 6. **Human editing UI**:
    - Audio player + synchronized transcript (timestamps from bgmasr `words[]`); click a
      word → replay from that point.

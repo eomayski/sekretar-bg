@@ -1,11 +1,19 @@
 // Типове и заявки към API-то (sekretar/api.py). Полетата на протокола са на
 // български, както в схемата (sekretar/schema.py).
 
+/** Кой как е гласувал — отбелязва го секретарят. */
+export interface Поименно {
+  за: string[]
+  против: string[]
+  въздържали: string[]
+}
+
 export interface Гласуване {
   за: number | null
   против: number | null
   въздържали: number | null
   единодушно: boolean
+  поименно: Поименно | null
 }
 
 export type ВидПротокол = 'резюме' | 'стенографски'
@@ -28,6 +36,10 @@ export interface Решение {
   гласуване: Гласуване | null
   отговорник: string | null
   срок: string | null
+  /** Номер по регистъра на решенията, без датата. */
+  номер: string | null
+  /** Къде в записа е прието (няма го при старите чернови). */
+  час: string | null
 }
 
 export interface Точка {
@@ -280,6 +292,8 @@ export const api = {
     request<Version>(`/meetings/${id}/protocol${version ? `?version=${version}` : ''}`),
   saveProtocol: (id: number, protocol: Протокол) =>
     request<Version>(`/meetings/${id}/protocol`, json('PUT', protocol)),
+  restyleProtocol: (id: number, protocol: Протокол) =>
+    request<Протокол>(`/meetings/${id}/protocol/restyle`, json('POST', protocol)),
   approve: (id: number, version: number) =>
     request<Version>(`/meetings/${id}/protocol/${version}/approve`, { method: 'POST' }),
   redraft: (id: number, proofread: boolean | null) =>

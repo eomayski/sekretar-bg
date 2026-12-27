@@ -33,6 +33,7 @@ from sekretar.checks import check_protocol
 from sekretar.llm import LlmError
 from sekretar.llm.server import ModelServer
 from sekretar.schema import ВидПротокол, Протокол
+from sekretar.style import restyle
 from sekretar.transcript import Transcript, format_timestamp
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -557,6 +558,12 @@ def create_app(
         meeting.status = "за преглед"
         session.commit()
         return _version_out(version)
+
+    @app.post("/meetings/{meeting_id}/protocol/restyle", response_model=Протокол)
+    def restyle_protocol(meeting_id: int, body: Протокол, session: SessionDep) -> Протокол:
+        """Оформя съкращенията и бройките, без да записва — секретарят преглежда и запазва."""
+        meeting = meeting_or_404(session, meeting_id)
+        return restyle(body, jobs.transcript_of(meeting) if meeting.transcript else None)
 
     @app.post("/meetings/{meeting_id}/protocol/{version}/approve", response_model=VersionOut)
     def approve(meeting_id: int, version: int, session: SessionDep) -> VersionOut:

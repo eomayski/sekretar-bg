@@ -28,6 +28,7 @@ from sekretar.llm import LlmClient, LlmError
 from sekretar.numbers import normalize_numbers
 from sekretar.schema import СТЕНОГРАФСКИ, Изказване, Протокол, Решение, Точка
 from sekretar.spoken import mark_unsure
+from sekretar.style import official, words_of
 from sekretar.transcript import Transcript, Turn, format_timestamp
 
 _PIECE_CHARS = 1200
@@ -244,6 +245,8 @@ def draft_verbatim(
                     texts[i] = raw[i]
                     unedited.append(i)
 
+    for i in ids:
+        texts[i] = official(texts[i], words_of(pieces[i].text))
     kept = [i for i in ids if texts[i]]
     lines = {i: f"#{i} [{format_timestamp(pieces[i].start)}] {pieces[i].speaker}: {texts[i]}" for i in kept}
     starts: dict[int, int] = {}
@@ -288,7 +291,9 @@ def draft_verbatim(
                 "този откъс и е оставен разпознатият текст."
             )
     for р in decisions:
-        точки[р.точка - 1].решения.append(Решение(**р.model_dump(exclude={"точка", "откъс"})))
+        точки[р.точка - 1].решения.append(Решение(
+            текст=official(р.текст), предложение=р.предложение and official(р.предложение), гласуване=р.гласуване,
+            отговорник=р.отговорник, срок=р.срок, час=format_timestamp(pieces[р.откъс].start)))
     if присъстващи is None:
         присъстващи = []
     протокол = Протокол(вид=СТЕНОГРАФСКИ, орган=орган, дата=дата, присъстващи=list(присъстващи),

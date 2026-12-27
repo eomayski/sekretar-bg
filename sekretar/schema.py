@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 #: Маркер за неясно съдържание — използва се вместо измисляне на информация.
 НЕЯСНО = "не е ясно от записа"
@@ -16,6 +17,16 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, model_validat
 ВидПротокол = Literal["резюме", "стенографски"]
 РЕЗЮМЕ: ВидПротокол = "резюме"
 СТЕНОГРАФСКИ: ВидПротокол = "стенографски"
+
+
+class Поименно(BaseModel):
+    """Кой как е гласувал — отбелязва го секретарят, не моделът."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    за: list[str] = Field(default_factory=list)
+    против: list[str] = Field(default_factory=list)
+    въздържали: list[str] = Field(default_factory=list)
 
 
 class Гласуване(BaseModel):
@@ -32,6 +43,8 @@ class Гласуване(BaseModel):
     против: int | None = Field(default=None, ge=0)
     въздържали: int | None = Field(default=None, ge=0)
     единодушно: bool = False
+    # SkipJsonSchema: моделът не вижда полето и не го попълва.
+    поименно: SkipJsonSchema[Поименно | None] = None
 
 
 class Изказване(BaseModel):
@@ -50,7 +63,11 @@ class Изказване(BaseModel):
 
 
 class Решение(BaseModel):
-    """Едно прието решение по точка — с предложението и гласуването за него."""
+    """Едно прието решение по точка — с предложението и гласуването за него.
+
+    ``номер`` (по регистъра на органа) се въвежда от секретаря. ``час`` е мястото
+    на приемането в записа; слага го кодът, затова го няма при старите чернови.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -59,6 +76,8 @@ class Решение(BaseModel):
     гласуване: Гласуване | None = None
     отговорник: str | None = None
     срок: str | None = None
+    номер: SkipJsonSchema[str | None] = None
+    час: SkipJsonSchema[str | None] = None
 
 
 class Точка(BaseModel):

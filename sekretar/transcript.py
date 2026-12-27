@@ -84,6 +84,17 @@ def format_timestamp(seconds: float) -> str:
     return f"{minutes:02d}:{secs:02d}"
 
 
+def parse_timestamp(час: str) -> float | None:
+    """„MM:SS“ или „H:MM:SS“ -> секунди; ``None`` при друг формат."""
+    try:
+        parts = [int(p) for p in час.strip().split(":")]
+    except ValueError:
+        return None
+    if len(parts) not in (2, 3):
+        return None
+    return float(sum(p * 60**i for i, p in enumerate(reversed(parts))))
+
+
 def format_transcript(
     transcript: Transcript, speaker_names: dict[str, str] | None = None
 ) -> str:
