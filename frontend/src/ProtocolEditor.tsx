@@ -1,8 +1,8 @@
-import { useState, type ReactNode } from 'react'
+import { Fragment, useState, type ReactNode } from 'react'
 import type { Гласуване, Изказване, Поименно, Протокол, Решение, Точка } from './api'
 import { AttendanceField, type Attendance } from './AttendanceField'
 import { parseTime, splitTimes } from './time'
-import { decisionId, decisionsInOrder, decisionTitle, isUnknownVoice, mergePoint, numberDecisions, pointId, pointsInSequence, splitPoint, statementId, voters } from './protocol'
+import { decisionId, decisionsInOrder, decisionTitle, isUnknownVoice, mergePoint, numberDecisions, pointId, pointsInSequence, splitPoint, statementAt, statementId, voters } from './protocol'
 
 export type Update = (change: (p: Протокол) => void) => void
 
@@ -175,6 +175,24 @@ interface PointProps {
 
 function PointEditor({ точка, verbatim, warnings, readOnly, date, voters, previousVote, onSeek, onShowTime, change, onSplit, onMerge }: PointProps) {
   const begins = parseTime(точка.изказвания[0]?.час ?? '')
+  const decision = (реш: Решение, k: number) => (
+    <DecisionEditor
+      key={k}
+      id={decisionId(точка.номер, k)}
+      title={decisionTitle(реш, date)}
+      реш={реш}
+      readOnly={readOnly}
+      voters={voters}
+      previousVote={previousVote(точка.номер, k)}
+      onSeek={onSeek}
+      onShowTime={onShowTime}
+      change={(fn) => change((т) => fn(т.решения[k]))}
+      remove={() => change((т) => { т.решения.splice(k, 1) })}
+    />
+  )
+  // В стенографския протокол решението е в текста, след изказването, в което е гласувано.
+  const after = точка.решения.map((реш) => (verbatim ? statementAt(точка, реш) : -1))
+  const atEnd = точка.решения.map((реш, k) => ({ реш, k })).filter(({ k }) => after[k] < 0)
   return (
     <section className="card point" id={pointId(точка.номер)}>
       <div className="point-head">
@@ -226,16 +244,18 @@ function PointEditor({ точка, verbatim, warnings, readOnly, date, voters, p
       <h3>Изказвания</h3>
       {точка.изказвания.length === 0 && <p className="muted small">Няма изказвания.</p>}
       {точка.изказвания.map((изк, i) => (
-        <StatementEditor
-          key={i}
-          id={statementId(точка.номер, i)}
-          изк={изк}
-          readOnly={readOnly}
-          onSeek={onSeek}
-          change={(fn) => change((т) => fn(т.изказвания[i]))}
-          remove={() => change((т) => { т.изказвания.splice(i, 1) })}
-          split={i > 0 ? () => onSplit(i) : null}
-        />
+        <Fragment key={i}>
+          <StatementEditor
+            id={statementId(точка.номер, i)}
+            изк={изк}
+            readOnly={readOnly}
+            onSeek={onSeek}
+            change={(fn) => change((т) => fn(т.изказвания[i]))}
+            remove={() => change((т) => { т.изказвания.splice(i, 1) })}
+            split={i > 0 ? () => onSplit(i) : null}
+          />
+          {точка.решения.map((реш, k) => after[k] === i && decision(реш, k))}
+        </Fragment>
       ))}
       {!readOnly && (
         <button className="add" onClick={() => change((т) => { т.изказвания.push({ час: '', говорител: '', резюме: '' }) })}>
@@ -245,21 +265,12 @@ function PointEditor({ точка, verbatim, warnings, readOnly, date, voters, p
 
       <h3>Решения</h3>
       {точка.решения.length === 0 && <p className="muted small">Не е прието решение.</p>}
-      {точка.решения.map((реш, k) => (
-        <DecisionEditor
-          key={k}
-          id={decisionId(точка.номер, k)}
-          title={decisionTitle(реш, date)}
-          реш={реш}
-          readOnly={readOnly}
-          voters={voters}
-          previousVote={previousVote(точка.номер, k)}
-          onSeek={onSeek}
-          onShowTime={onShowTime}
-          change={(fn) => change((т) => fn(т.решения[k]))}
-          remove={() => change((т) => { т.решения.splice(k, 1) })}
-        />
-      ))}
+      {atEnd.length < точка.решения.length && (
+        <p className="muted small">
+          {точка.решения.length - atEnd.length} от {точка.решения.length} са в текста по-горе, на мястото на гласуването.
+        </p>
+      )}
+      {atEnd.map(({ реш, k }) => decision(реш, k))}
       {!readOnly && (
         <button
           className="add"

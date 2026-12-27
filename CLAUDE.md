@@ -154,7 +154,8 @@ must be in Bulgarian.
      the model names the excerpt (verbatim, ≤1200 characters) or the transcript line (summary), code
      turns it into a time and drops times that are not in the transcript. Finding the vote by phrases
      in code („който е за“, „против няма“) was tried and rejected by the user (2026-12-27); older
-     drafts have no such time. Not measured on real meetings yet. The secretary numbers all decisions from the first
+     drafts have no such time. In a verbatim protocol the editor shows a decision right after the statement
+     where it was voted on; without a time it stays at the end of the point. Not measured on real meetings yet. The secretary numbers all decisions from the first
      number and marks votes; nothing is pre-marked. Attendance may change during the meeting, so a
      vote can be copied from the previous decision and corrected.
      Not done yet: ranking the warnings, protocol export to DOCX/PDF.

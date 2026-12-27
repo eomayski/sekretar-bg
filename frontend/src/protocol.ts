@@ -40,6 +40,13 @@ export function mergePoint(p: Протокол, номер: number) {
   p.точки.splice(at, 1)
 }
 
+/** Изказването, в което е гласувано решението; -1 — без час или преди първото. */
+export function statementAt(т: Точка, реш: Решение): number {
+  const voted = parseTime(реш.час ?? '')
+  if (voted === null) return -1
+  return т.изказвания.findLastIndex((и) => (parseTime(и.час) ?? Infinity) <= voted)
+}
+
 /** sekretar/verbatim.py: НЕ_Е_ОБСЪЖДАНА */
 const NOT_DISCUSSED = 'Не е обсъждана в записа.'
 
