@@ -123,6 +123,29 @@ def test_points_outside_the_agenda_are_added_and_marked():
     assert [т.обсъждане for т in протокол.точки] == ["", "Не е обсъждана в записа.", ""]
 
 
+def test_decision_goes_to_the_point_open_when_it_is_voted():
+    def draft(*решения):
+        client = _Client(_structure({"точка": 1, "откъс": 1}, {"точка": 2, "откъс": 3},
+                                    решения=[{"точка": т, "откъс": о, "текст": "Приема."} for т, о in решения]))
+        протокол, warnings = _draft(client, РАЗГОВОР)
+        return [len(т.решения) for т in протокол.точки], warnings
+
+    counts, warnings = draft((1, 4))
+    assert counts == [0, 1] and len(warnings) == 1
+    assert warnings[0].startswith("Точка 2:") and "отнесе към точка 1" in warnings[0]
+    # Точка 2 започва в откъс 3 — там решението може да е и по предишната.
+    assert draft((1, 3)) == ([1, 0], [])
+
+
+def test_server_error_while_editing_stops_the_draft():
+    class Broken(_Client):
+        def chat(self, system, user):
+            raise LlmError("Сървърът за модели върна грешка: Compute error.")
+
+    with pytest.raises(LlmError, match="Compute error"):
+        _draft(Broken(), РАЗГОВОР)
+
+
 def test_without_agenda_points_come_from_the_recording():
     client = _Client(_structure({"точка": 1, "откъс": 1, "заглавие": "Наредба"}, {"точка": 2, "откъс": 3, "заглавие": "Хижа"}))
     протокол, _ = draft_verbatim(client, РАЗГОВОР, [], "Съвет", "2026-08-03")

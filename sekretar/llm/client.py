@@ -99,6 +99,14 @@ class LlmClient(ABC):
         )
 
 
+def _raise_server_error(data: Any) -> None:
+    """Unsloth и llama.cpp пращат грешката („Compute error.“) в тялото при код 200."""
+    error = data.get("error") if isinstance(data, dict) else None
+    if error:
+        message = error.get("message") if isinstance(error, dict) else error
+        raise LlmError(f"Сървърът за модели върна грешка: {message or error}")
+
+
 def _strip_json_fence(text: str) -> str:
     """Премахва ```json ... ``` markdown обвивка, ако има такава.
 
@@ -156,6 +164,7 @@ class OpenAICompatClient(LlmClient):
                 response = self._http.post(f"{self.base_url}/chat/completions", json=body, headers=headers)
                 response.raise_for_status()
                 data = response.json()
+            _raise_server_error(data)
             self._record(data)
             choice = data["choices"][0]
             if choice.get("finish_reason") == "length":
@@ -191,6 +200,7 @@ class OpenAICompatClient(LlmClient):
                 if payload == "[DONE]":
                     break
                 chunk = json.loads(payload)
+                _raise_server_error(chunk)
                 for key in ("usage", "timings"):
                     if chunk.get(key):
                         data[key] = chunk[key]

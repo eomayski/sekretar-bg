@@ -356,6 +356,19 @@ def test_openai_поточен_отговор_с_напредък(monkeypatch: p
     assert client.stats["изходни_токени"] == 5 and client.stats["мислене_знаци"] == len("мисля") * 3
 
 
+@pytest.mark.parametrize("stream", [True, False])
+def test_openai_грешка_в_тялото_при_код_200(stream: bool) -> None:
+    error = json.dumps({"error": {"message": "Compute error.", "type": "server_error"}})
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text=f"data: {error}\n\ndata: [DONE]\n\n" if stream else error)
+
+    client = OpenAICompatClient("http://x/v1", "m", http_client=_mock_client(handler))
+    client.on_progress = (lambda _: None) if stream else None
+    with pytest.raises(LlmError, match="Compute error"):
+        client.chat("s", "u")
+
+
 def test_complete_json_съобщава_опита() -> None:
     client = _StubClient(["не е json", _валиден_json()])
     progress: list[dict] = []

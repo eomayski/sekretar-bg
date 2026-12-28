@@ -77,7 +77,10 @@ must be in Bulgarian.
      only when the chair clearly moves to another matter; code numbers the added ones after the given ones and
      marks them (`Точка.добавена`, hidden from the model) until the secretary confirms. Given points that were
      not discussed stay. In the editor a statement can start a new point and a point can be merged with the
-     previous one. Not measured with a model yet: run 19.07.2023 without its agenda and compare.
+     previous one. Measured with Qwen on 19.07.2023 without its agenda (2026-12-29, two runs with slightly
+     different prompts): 6 of 6 points; then 5 of 6 plus one invented (a single case split off its point).
+     Decisions 9 of 9 both times. In the first run two decisions were filed under a point that, by the model's
+     own „начала“, was not open yet: code now moves such a decision and warns. An incomplete agenda is not measured.
    - Attendance (`присъстващи`/`отсъстващи`) is an input from the quorum check, not
      extracted by the LLM: recordings often start after the roll call.
    - Long meetings: map-reduce by **time**, not by agenda item (a 2 h 10 min meeting
@@ -155,7 +158,9 @@ must be in Bulgarian.
      turns it into a time and drops times that are not in the transcript. Finding the vote by phrases
      in code („който е за“, „против няма“) was tried and rejected by the user (2026-12-27); older
      drafts have no such time. In a verbatim protocol the editor shows a decision right after the statement
-     where it was voted on; without a time it stays at the end of the point. Not measured on real meetings yet. The secretary numbers all decisions from the first
+     where it was voted on; without a time it stays at the end of the point. Measured with Qwen
+     (2026-12-29): the right moment for 9 of 9 decisions of САС 19.07.2023 and 5 of 5 of ВАдвС, the link
+     starts up to a minute before the vote. The secretary numbers all decisions from the first
      number and marks votes; nothing is pre-marked. Attendance may change during the meeting, so a
      vote can be copied from the previous decision and corrected.
      Not done yet: ranking the warnings, protocol export to DOCX/PDF.
