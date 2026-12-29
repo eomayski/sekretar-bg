@@ -127,6 +127,13 @@ def test_запазването_презаписва_само_последнат
         return response.json() if response.status_code == 200 else {"status": response.status_code}
 
     machine = client.get(url).json()
+    protocol = machine["protocol"]
+    added = {**protocol["точки"][0], "номер": 9, "заглавие": "Извън дневния ред"}
+    count = client.get("/meetings").json()[0]["points"]
+    assert count == len(meeting["agenda"]) == len(protocol["точки"])
+    client.put(url, json={**protocol, "точки": [*protocol["точки"], added]})
+    assert client.get("/meetings").json()[0]["points"] == count + 1  # по протокола, не по дневния ред
+    client.delete(f"{url}/3")
     first = save("едно", machine)
     assert (first["version"], first["kind"]) == (3, "редакция")  # написаното от модел остава
     second = save("две", first)

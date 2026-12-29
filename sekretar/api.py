@@ -131,6 +131,8 @@ class MeetingOut(BaseModel):
     created_at: datetime
     jobs: list[JobOut]
     versions: list[VersionSummary]
+    # Точките в последната версия; без протокол — в зададения дневен ред, който може да е непълен.
+    points: int
 
 
 class VersionOut(VersionSummary):
@@ -209,6 +211,7 @@ def _meeting_out(m: db.Meeting) -> MeetingOut:
         protocol_kind=jobs.protocol_kind(m.organization), status=m.status, options=m.options, created_at=m.created_at,
         jobs=[JobOut.model_validate(j, from_attributes=True) for j in m.jobs],
         versions=[VersionSummary.model_validate(v, from_attributes=True) for v in m.versions],
+        points=len(m.versions[-1].data["точки"]) if m.versions else len(m.agenda),
     )
 
 

@@ -161,6 +161,8 @@ export interface Meeting {
   options: MeetingOptions | null
   created_at: string
   jobs: Job[]
+  /** В последната версия на протокола; без протокол — в дневния ред. */
+  points: number
   versions: VersionSummary[]
 }
 
