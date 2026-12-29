@@ -224,6 +224,33 @@ def _numbers(text: str) -> list[str]:
     return list(dict.fromkeys(found))
 
 
+def _quotes(text: str, number: str) -> list[tuple[int, str]]:
+    """Къде в текста е числото: колко думи има преди него и думите наоколо."""
+    result = []
+    for m in _NUMBER_RE.finditer(_VOTES_RE.sub(lambda v: " " * len(v[0]), text)):
+        if (re.sub(r"\D", "", m[0]).lstrip("0") or "0") == number:
+            before, after = text[: m.start()].split(), text[m.start() :].split()
+            quote = " ".join(before[-4:] + after[:5])
+            result.append((len(re.findall(r"\w+", text[: m.start()])),
+                           f"„{'…' if len(before) > 4 else ''}{quote}{'…' if len(after) > 5 else ''}“"))
+    return result
+
+
+def _moments(text: str, places: list[int], said: list[tuple[str, float]]) -> list[float]:
+    """Кога е казана думата с такъв номер в текста — по най-близката дума, която е и в разпознатото.
+
+    Изказване в стенографски протокол може да е дълго час и началото му не помага. При
+    числа, за които се знае кога са казани, 106 от 109 излизат на до 10 секунди (ВАдвС).
+    """
+    words = [w[:5] for w in re.findall(r"\w+", text.lower())]
+    blocks = SequenceMatcher(None, [w for w, _ in said], words, autojunk=False).get_matching_blocks()[:-1]
+    result = []
+    for place in places if blocks else []:
+        near = min(blocks, key=lambda b: max(b.b - place, place - (b.b + b.size - 1), 0))
+        result.append(said[near.a + min(max(place - near.b, 0), near.size - 1)][1])
+    return result
+
+
 def _close(a: str, b: str) -> bool:
     """Една сменена, пропусната или добавена цифра, или две разменени."""
     if a == b or abs(len(a) - len(b)) > 1:
@@ -247,6 +274,8 @@ def check_numbers(
     Номер на дело, който навсякъде е чут двусмислено („седем сто четиринайсет“ —
     714 или 7114) или несигурно, се отбелязва веднъж за точката — сверява се с преписката.
     Гласуванията се проверяват от :func:`check_votes`.
+
+    Предупреждението сочи мястото с думите около числото и приблизителния му час.
     """
     spoken = spoken_numbers(transcript.words)
     if not spoken:
@@ -268,15 +297,30 @@ def check_numbers(
                     f"чува се {places}. Сверете го с преписката."
                 )
 
-    def scan(where: str, text: str | None, heard: list[Spoken]) -> None:
+    said = [(t[:5], w.start) for w in sorted(transcript.words, key=lambda w: w.start)
+            for t in re.findall(r"\w+", w.word.lower())]
+
+    def scan(where: str, text: str | None, heard: list[Spoken],
+             span: tuple[float, float] | None = None, час: str | None = None) -> None:
         readings = set().union(*(s.readings for s in heard)) if heard else set()
         for number in _numbers(text or ""):
             year = number[2:].lstrip("0") if re.fullmatch(r"20\d\d", number) else None
             if number in known or number in readings or (year and year in readings):
                 continue
-            message = f"{where}: числото „{number}“ не се чува в записа"
+            quotes = _quotes(text or "", number)[:3]
+            times = [parse_timestamp(час)] * len(quotes) if час else []
+            if span:
+                times = _moments(text or "", [at for at, _ in quotes], [w for w in said if span[0] <= w[1] < span[1]])
+            located = [t for t in times if t is not None]
+            if len(located) == len(quotes):
+                places = [f"[{format_timestamp(t)}] {quote}" for t, (_, quote) in zip(located, quotes)]
+                message = f"{where}: числото „{number}“, около {', '.join(places)}, не се чува в записа"
+            else:
+                message = f"{where}: числото „{number}“ в {', '.join(q for _, q in quotes)} не се чува в записа"
             similar = [s for s in heard if len(number) >= 3 and any(_close(number, r) for r in s.readings)]
             if similar:
+                if located:
+                    similar.sort(key=lambda s: min(abs(s.start - t) for t in located))
                 message += " — чува се " + ", ".join(f"[{format_timestamp(s.start)}] „{s.text}“" for s in similar[:3])
             warnings.append(message + ".")
 
@@ -289,12 +333,12 @@ def check_numbers(
             end = next((s for s in starts if s > start), float("inf"))
             spans.append((start - _BEFORE_S, end + _AFTER_S))
             scan(f"Точка {точка.номер}, изказване [{изказване.час}]", изказване.резюме,
-                 [s for s in spoken if spans[-1][0] <= s.start < spans[-1][1]])
+                 [s for s in spoken if spans[-1][0] <= s.start < spans[-1][1]], span=(start, end))
         heard = [s for s in spoken if any(a <= s.start < b for a, b in spans)] if spans else spoken
         scan(f"Точка {точка.номер}, обсъждане", точка.обсъждане, heard)
         for k, решение in enumerate(точка.решения, start=1):
             scan(f"Точка {точка.номер}, решение {k}",
-                 " | ".join(filter(None, (решение.текст, решение.предложение, решение.срок))), heard)
+                 " | ".join(filter(None, (решение.текст, решение.предложение, решение.срок))), heard, час=решение.час)
         unclear(точка, heard)
     return warnings
 

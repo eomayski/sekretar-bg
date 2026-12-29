@@ -2,11 +2,13 @@
 
 import pytest
 
+import re
+
 from sekretar.checks import check_numbers
 from sekretar.numbers import normalize_numbers
 from sekretar.schema import Протокол
 from sekretar.spoken import mark_unsure, spoken_numbers
-from sekretar.transcript import Transcript, Turn, Word
+from sekretar.transcript import parse_timestamp, Transcript, Turn, Word
 
 
 def _words(text: str, start: float = 0.0) -> list[Word]:
@@ -67,12 +69,24 @@ def test_верни_числа() -> None:
 
 def test_сгрешено_число_показва_чутото() -> None:
     assert _check("дело трийсет хиляди сто трийсет и две", "По дело № 30123.") == [
-        "Точка 1, решение 1: числото „30123“ не се чува в записа — "
+        "Точка 1, решение 1: числото „30123“ в „По дело № 30123.“ не се чува в записа — "
         "чува се [00:00] „трийсет хиляди сто трийсет и две“."
     ]
     assert _check("петдесет евро", резюме="Цена 82 евро.") == [
-        "Точка 1, изказване [00:00]: числото „82“ не се чува в записа."
+        "Точка 1, изказване [00:00]: числото „82“, около [00:00] „Цена 82 евро.“, не се чува в записа."
     ]
+
+
+def test_сгрешено_число_в_дълго_изказване_сочи_мястото() -> None:
+    """Изказването започва в 00:00, а числото е чак към края му."""
+    filler = " ".join(f"дума{chr(1072 + i % 30)}{chr(1072 + i // 30)}" for i in range(300))
+    said = f"{filler} срокът за отговор е петдесет дни от днес"
+    words = _words(said)
+    at = next(w.start for w in words if w.word == "петдесет")
+    [warning] = _check(said, резюме=f"{filler} срокът за отговор е 82 дни от днес.")
+    seconds = parse_timestamp(re.search(r"около \[([\d:]+)\]", warning)[1])
+    assert at > 60 and abs(seconds - at) <= 2
+    assert "„…срокът за отговор е 82 дни от днес.“" in warning
 
 
 def test_двусмислен_номер_на_дело() -> None:

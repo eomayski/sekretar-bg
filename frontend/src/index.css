@@ -133,6 +133,27 @@ button.time.inline { padding: 0 0.15rem; font-size: inherit; }
 
 ul.warnings { margin: 0 0 0.7rem; padding: 0.4rem 0.6rem 0.4rem 1.5rem; background: var(--warn-soft); border-radius: 6px; color: #5b3d00; font-size: 0.88rem; }
 ul.warnings li { margin: 0.15rem 0; }
+.warning-order { display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; align-items: center; margin-bottom: 0.6rem; }
+.warning-order select { width: auto; }
+.warning-group { margin-bottom: 0.7rem; }
+.warning-group summary { cursor: pointer; font-weight: 600; font-size: 0.92rem; margin-bottom: 0.3rem; }
+.place { margin-left: 0.4rem; white-space: nowrap; color: var(--accent); font-size: 0.8rem; }
+.marked { display: grid; flex: 1; min-width: 0; }
+.marked > * { grid-area: 1 / 1; }
+.marked.has-marks textarea { background: transparent; resize: none; }
+/* Точно върху текста на полето: същият шрифт, отстъп, рамка и пренасяне. */
+.marks { z-index: 0; padding: 0.35rem 0.5rem; border: 1px solid transparent; border-radius: 6px; background: white; color: transparent; white-space: pre-wrap; overflow-wrap: break-word; pointer-events: none; user-select: none; }
+.marked.has-marks textarea { z-index: 1; }
+.point-title + .marks { font-weight: 600; font-size: 1rem; }
+.marked.readonly .marks { background: #faf9f6; }
+.marks mark { color: transparent; background: transparent; border-radius: 3px; }
+/* Цвят, а не линия: линиите се бъркат с проверката на правописа в браузъра. */
+.marking .marks mark.важно, .mark-sample.важно { background: #ffcfb8; }
+.marking .marks mark.дребно, .mark-sample.дребно { background: #dbe8fb; }
+/* Мястото, към което е водил последният линк — остава, докато не се отиде другаде. */
+.right .marks mark.target { background: #ffe14d; box-shadow: 0 0 0 2px #ffe14d, 0 0 0 4px var(--accent); }
+.mark-sample { border-radius: 3px; padding: 0 0.3rem; margin-left: 0.5rem; }
+.warning-kind { display: block; color: var(--muted); font-size: 0.78rem; }
 
 .statement { border-left: 3px solid var(--line); padding-left: 0.6rem; margin-bottom: 0.6rem; }
 .statement-head { display: flex; gap: 0.4rem; align-items: center; margin-bottom: 0.25rem; }

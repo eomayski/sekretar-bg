@@ -1,7 +1,11 @@
 import { Fragment, useState, type ReactNode } from 'react'
 import type { Гласуване, Изказване, Поименно, Протокол, Решение, Точка } from './api'
 import { AttendanceField, type Attendance } from './AttendanceField'
-import { parseTime, splitTimes } from './time'
+import { MarkedTextarea } from './MarkedTextarea'
+import type { Mark, Marks } from './marks'
+import { parseTime } from './time'
+import { WarningText } from './WarningText'
+import { groupOf, isMinor } from './warnings'
 import { decisionId, decisionsInOrder, decisionTitle, isUnknownVoice, mergePoint, numberDecisions, pointId, pointsInSequence, splitPoint, statementAt, statementId, voters } from './protocol'
 
 export type Update = (change: (p: Протокол) => void) => void
@@ -11,6 +15,9 @@ interface Props {
   update: Update
   readOnly: boolean
   warningsByPoint: Map<number, string[]>
+  marks: Marks
+  /** Към място в протокола (id на елемент). */
+  onGo: (elementId: string) => void
   names: string[]
   members: string[]
   onSeek: (seconds: number) => void
@@ -21,23 +28,6 @@ interface Props {
 const lines = (text: string) => text.split('\n').map((l) => l.trim()).filter(Boolean)
 const orNull = (text: string) => (text.trim() ? text : null)
 
-/** Текст с часове в квадратни скоби, по които се щраква за пускане на записа. */
-export function TimedText({ text, onSeek }: { text: string; onSeek: (s: number) => void }) {
-  return (
-    <>
-      {splitTimes(text).map((part, i) =>
-        typeof part === 'string' ? (
-          part
-        ) : (
-          <button key={i} className="time inline" onClick={() => onSeek(part.seconds)}>
-            [{part.time}]
-          </button>
-        ),
-      )}
-    </>
-  )
-}
-
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
     <label className="field">
@@ -47,7 +37,7 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   )
 }
 
-export function ProtocolEditor({ protocol, update, readOnly, warningsByPoint, names, members, onSeek, onShowTime }: Props) {
+export function ProtocolEditor({ protocol, update, readOnly, warningsByPoint, marks, onGo, names, members, onSeek, onShowTime }: Props) {
   const ordered = decisionsInOrder(protocol)
   const canVote = voters(protocol, members)
   const previousVote = (номер: number, k: number): Поименно | null => {
@@ -110,6 +100,8 @@ export function ProtocolEditor({ protocol, update, readOnly, warningsByPoint, na
           точка={точка}
           verbatim={protocol.вид === 'стенографски'}
           warnings={warningsByPoint.get(точка.номер) ?? []}
+          marks={marks}
+          onGo={onGo}
           readOnly={readOnly}
           date={protocol.дата}
           voters={canVote}
@@ -165,6 +157,8 @@ interface PointProps {
   точка: Точка
   verbatim: boolean
   warnings: string[]
+  marks: Marks
+  onGo: (elementId: string) => void
   readOnly: boolean
   onSeek: (seconds: number) => void
   change: (fn: (т: Точка) => void) => void
@@ -173,12 +167,24 @@ interface PointProps {
   onMerge: (() => void) | null
 }
 
-function PointEditor({ точка, verbatim, warnings, readOnly, date, voters, previousVote, onSeek, onShowTime, change, onSplit, onMerge }: PointProps) {
+function PointEditor({ точка, verbatim, warnings, marks, onGo, readOnly, date, voters, previousVote, onSeek, onShowTime, change, onSplit, onMerge }: PointProps) {
   const begins = parseTime(точка.изказвания[0]?.час ?? '')
+  const important = warnings.filter((w) => !isMinor(groupOf(w)))
+  const minor = warnings.filter((w) => isMinor(groupOf(w)))
+  const warningList = (rows: string[]) => (
+    <ul className="warnings">
+      {rows.map((w, i) => (
+        <li key={i}>
+          <WarningText text={w.replace(/^Точка \d+[,:]\s*/, '')} places={marks.places.get(w) ?? []} onSeek={onSeek} onGo={onGo} />
+        </li>
+      ))}
+    </ul>
+  )
   const decision = (реш: Решение, k: number) => (
     <DecisionEditor
       key={k}
       id={decisionId(точка.номер, k)}
+      marks={marks}
       title={decisionTitle(реш, date)}
       реш={реш}
       readOnly={readOnly}
@@ -197,8 +203,9 @@ function PointEditor({ точка, verbatim, warnings, readOnly, date, voters, p
     <section className="card point" id={pointId(точка.номер)}>
       <div className="point-head">
         <span className="point-number">{точка.номер}.</span>
-        <textarea
+        <MarkedTextarea
           className="point-title"
+          marks={marks.fields.get(`${pointId(точка.номер)}-заглавие`)}
           value={точка.заглавие}
           readOnly={readOnly}
           placeholder="Заглавие на точката"
@@ -223,18 +230,17 @@ function PointEditor({ точка, verbatim, warnings, readOnly, date, voters, p
           {onMerge && !readOnly && <button className="time" onClick={onMerge}>слей с предишната точка</button>}
         </div>
       )}
-      {warnings.length > 0 && (
-        <ul className="warnings">
-          {warnings.map((w, i) => (
-            <li key={i}>
-              <TimedText text={w.replace(/^Точка \d+[,:]\s*/, '')} onSeek={onSeek} />
-            </li>
-          ))}
-        </ul>
+      {important.length > 0 && warningList(important)}
+      {minor.length > 0 && (
+        <details className="warning-group">
+          <summary>{important.length > 0 ? 'Още' : 'Дребни'} ({minor.length}): неразпознати думи и латиница</summary>
+          {warningList(minor)}
+        </details>
       )}
       {(!verbatim || точка.обсъждане) && (
         <Field label="Обсъждане">
-          <textarea
+          <MarkedTextarea
+            marks={marks.fields.get(`${pointId(точка.номер)}-обсъждане`)}
             value={точка.обсъждане}
             readOnly={readOnly}
             onChange={(e) => change((т) => { т.обсъждане = e.target.value })}
@@ -248,6 +254,7 @@ function PointEditor({ точка, verbatim, warnings, readOnly, date, voters, p
         <Fragment key={i}>
           <StatementEditor
             id={statementId(точка.номер, i)}
+            marks={marks.fields.get(statementId(точка.номер, i))}
             изк={изк}
             readOnly={readOnly}
             onSeek={onSeek}
@@ -290,6 +297,7 @@ function PointEditor({ точка, verbatim, warnings, readOnly, date, voters, p
 
 interface StatementProps {
   id: string
+  marks: Mark[] | undefined
   изк: Изказване
   readOnly: boolean
   onSeek: (seconds: number) => void
@@ -299,7 +307,7 @@ interface StatementProps {
   split: (() => void) | null
 }
 
-function StatementEditor({ id, изк, readOnly, onSeek, change, remove, split }: StatementProps) {
+function StatementEditor({ id, marks, изк, readOnly, onSeek, change, remove, split }: StatementProps) {
   const seconds = parseTime(изк.час)
   return (
     <div className="statement" id={id}>
@@ -331,13 +339,14 @@ function StatementEditor({ id, изк, readOnly, onSeek, change, remove, split }
           </button>
         )}
       </div>
-      <textarea value={изк.резюме} readOnly={readOnly} onChange={(e) => change((и) => { и.резюме = e.target.value })} />
+      <MarkedTextarea marks={marks} value={изк.резюме} readOnly={readOnly} onChange={(e) => change((и) => { и.резюме = e.target.value })} />
     </div>
   )
 }
 
 interface DecisionProps {
   id: string
+  marks: Marks
   title: string
   voters: string[]
   previousVote: Поименно | null
@@ -349,7 +358,7 @@ interface DecisionProps {
   remove: () => void
 }
 
-function DecisionEditor({ id, title, реш, readOnly, voters, previousVote, onSeek, onShowTime, change, remove }: DecisionProps) {
+function DecisionEditor({ id, marks, title, реш, readOnly, voters, previousVote, onSeek, onShowTime, change, remove }: DecisionProps) {
   const seconds = реш.час ? parseTime(реш.час) : null
   const vote = реш.гласуване
   const setVote = (fn: (г: Гласуване) => void) =>
@@ -391,10 +400,11 @@ function DecisionEditor({ id, title, реш, readOnly, voters, previousVote, onS
         )}
       </div>
       <Field label="Текст на решението">
-        <textarea value={реш.текст} readOnly={readOnly} onChange={(e) => change((р) => { р.текст = e.target.value })} />
+        <MarkedTextarea marks={marks.fields.get(`${id}-текст`)} value={реш.текст} readOnly={readOnly} onChange={(e) => change((р) => { р.текст = e.target.value })} />
       </Field>
       <Field label="Предложение">
-        <textarea
+        <MarkedTextarea
+          marks={marks.fields.get(`${id}-предложение`)}
           value={реш.предложение ?? ''}
           readOnly={readOnly}
           onChange={(e) => change((р) => { р.предложение = orNull(e.target.value) })}

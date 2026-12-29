@@ -1,7 +1,9 @@
 import type { Протокол, ЗаПреглед } from './api'
 import { textField } from './protocol'
-import { TimedText } from './ProtocolEditor'
+import { opinionText, type Marks } from './marks'
 import { parseTime } from './time'
+import { WarningText } from './WarningText'
+import { GROUPS, isMinor, sortWarnings, type Group, type Sorted, type WarningOrder } from './warnings'
 
 const KIND_LABEL: Record<ЗаПреглед['вид'], string> = {
   поправка: 'Приета езикова поправка',
@@ -11,19 +13,42 @@ const KIND_LABEL: Record<ЗаПреглед['вид'], string> = {
   'второ мнение': 'Второ мнение',
 }
 
+/** Какво е разгънато — помни се, докато секретарят ходи до протокола и обратно. */
+export interface ReviewView {
+  minor: boolean
+  open: Record<string, boolean>
+}
+
 interface Props {
+  marks: Marks
+  onGo: (elementId: string) => void
+  view: ReviewView
+  onView: (view: ReviewView) => void
   protocol: Протокол
   review: ЗаПреглед[]
   warnings: string[]
+  order: WarningOrder
+  onOrder: (order: WarningOrder) => void
   readOnly: boolean
   onSeek: (seconds: number) => void
   setText: (id: string, text: string) => void
   onReviewed: (index: number, done: boolean) => void
 }
 
-export function ReviewPanel({ protocol, review, warnings, readOnly, onSeek, setText, onReviewed }: Props) {
-  const listen = warnings.filter((w) => w.includes('преслушайте'))
-  const other = warnings.filter((w) => !w.includes('преслушайте'))
+export function ReviewPanel({ marks, onGo, view, onView, protocol, review, warnings, order, onOrder, readOnly, onSeek, setText, onReviewed }: Props) {
+  const { minor } = view
+  const sorted = sortWarnings(warnings, protocol, order)
+  const hidden = sorted.filter((w) => isMinor(w.group)).length
+  const list = (rows: Sorted[], tagged = false) => (
+    <ul className="warnings">
+      {rows.map((w, i) => (
+        <li key={i}>
+          {tagged && <span className="warning-kind">{GROUPS[w.group]}</span>}
+          <WarningText text={w.text} places={marks.places.get(w.text) ?? []} onSeek={onSeek} onGo={onGo} />
+        </li>
+      ))}
+    </ul>
+  )
   const items = review.map((item, index) => ({ item, index }))
   const opinions = items.filter(({ item }) => item.вид === 'второ мнение')
   const language = items.filter(({ item }) => item.вид !== 'второ мнение')
@@ -44,6 +69,9 @@ export function ReviewPanel({ protocol, review, warnings, readOnly, onSeek, setT
                     <button className="time inline" onClick={() => onSeek(seconds)}>[{item.час}]</button>
                   )}
                   <span className={item.прегледано ? 'muted' : undefined}>{item.причина}</span>
+                  {marks.places.get(opinionText(item))?.map((id) => (
+                    <button key={id} className="time inline place" onClick={() => onGo(id)}>в протокола</button>
+                  ))}
                 </div>
                 {item.след && <div className="review-texts">„{item.след}“</div>}
                 {item.час && !readOnly && (
@@ -59,23 +87,39 @@ export function ReviewPanel({ protocol, review, warnings, readOnly, onSeek, setT
       )}
 
       <section className="card">
-        <h2>Проверки ({other.length})</h2>
-        <p className="muted small">Обновяват се при всяко запазване.</p>
-        {other.length === 0 ? <p className="muted">Няма.</p> : (
-          <ul className="warnings">
-            {other.map((w, i) => <li key={i}><TimedText text={w} onSeek={onSeek} /></li>)}
-          </ul>
-        )}
-      </section>
-
-      <section className="card">
-        <h2>Преслушайте ({listen.length})</h2>
-        <p className="muted small">Места, където разпознаването на речта не е сигурно или имена са сменени автоматично.</p>
-        {listen.length === 0 ? <p className="muted">Няма.</p> : (
-          <ul className="warnings">
-            {listen.map((w, i) => <li key={i}><TimedText text={w} onSeek={onSeek} /></li>)}
-          </ul>
-        )}
+        <h2>Проверки ({sorted.length})</h2>
+        <div className="warning-order">
+          <label>
+            Подреди{' '}
+            <select value={order} onChange={(e) => onOrder(e.target.value as WarningOrder)}>
+              <option value="важност">по важност</option>
+              <option value="време">по време в записа</option>
+            </select>
+          </label>
+          {order === 'време' && hidden > 0 && (
+            <label className="check">
+              <input type="checkbox" checked={minor} onChange={(e) => onView({ ...view, minor: e.target.checked })} />
+              и дребните ({hidden})
+            </label>
+          )}
+          <span className="muted small">Обновяват се при всяко запазване.</span>
+        </div>
+        {sorted.length === 0 && <p className="muted">Няма.</p>}
+        {order === 'време'
+          ? list(sorted.filter((w) => minor || !isMinor(w.group)), true)
+          : (Object.keys(GROUPS) as Group[]).map((group) => {
+              const rows = sorted.filter((w) => w.group === group)
+              return rows.length > 0 && (
+                <details key={group} className="warning-group" open={view.open[group] ?? !isMinor(group)}
+                  onToggle={(e) => {
+                    const open = e.currentTarget.open
+                    if (open !== (view.open[group] ?? !isMinor(group))) onView({ ...view, open: { ...view.open, [group]: open } })
+                  }}>
+                  <summary>{GROUPS[group]} ({rows.length})</summary>
+                  {list(rows)}
+                </details>
+              )
+            })}
       </section>
 
       {protocol.вид !== 'стенографски' && <section className="card">

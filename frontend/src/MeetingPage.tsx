@@ -16,9 +16,11 @@ import { ProtocolNav } from './ProtocolNav'
 import { JobProgress } from './JobProgress'
 import { isUnknownVoice, pointAt, statementId, textField, warningPoint } from './protocol'
 import { RedraftDialog } from './RedraftDialog'
-import { ReviewPanel } from './ReviewPanel'
+import { ReviewPanel, type ReviewView } from './ReviewPanel'
 import { StatusBadge } from './StatusBadge'
 import { formatTime, parseTime } from './time'
+import { findMarks, opinionText, storedMarking, storeMarking } from './marks'
+import { sortWarnings, storedOrder, storeOrder } from './warnings'
 import { confirmWord, editWords, lastStarted, needsCheck, renameSpeaker } from './transcriptEdit'
 import { TranscriptView, type EditWords } from './TranscriptView'
 
@@ -40,6 +42,12 @@ export function MeetingPage({ id }: { id: number }) {
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [tab, setTab] = useState<'protocol' | 'review'>('protocol')
+  const [order, setOrder] = useState(storedOrder)
+  const [marking, setMarking] = useState(storedMarking)
+  const [reviewView, setReviewView] = useState<ReviewView>({ minor: false, open: {} })
+  // Къде беше списъкът за преглед, преди да се отиде до място в протокола.
+  const pane = useRef<HTMLElement>(null)
+  const reviewScroll = useRef(0)
   const [currentTime, setCurrentTime] = useState(0)
   const [follow, setFollow] = useState(true)
   const [audioOnly, setAudioOnly] = useState(false)
@@ -144,7 +152,7 @@ export function MeetingPage({ id }: { id: number }) {
 
   const warningsByPoint = useMemo(() => {
     const map = new Map<number, string[]>()
-    for (const w of version?.warnings ?? []) {
+    for (const { text: w } of draft ? sortWarnings(version?.warnings ?? [], draft, order) : []) {
       const номер = draft && !w.includes('преслушайте') ? warningPoint(draft, w) : null
       if (номер === null) continue
       const list = map.get(номер) ?? []
@@ -154,10 +162,24 @@ export function MeetingPage({ id }: { id: number }) {
     for (const r of review) {
       if (r.вид !== 'второ мнение' || r.прегледано || !r.час || !draft) continue
       const номер = pointAt(draft, r.час)
-      if (номер !== null) map.set(номер, [...(map.get(номер) ?? []), `[${r.час}] ${r.причина}${r.след ? ` „${r.след}“` : ''}`])
+      if (номер !== null) map.set(номер, [...(map.get(номер) ?? []), opinionText(r)])
     }
     return map
-  }, [version, draft, review])
+  }, [version, draft, review, order])
+
+  const marks = useMemo(
+    () => (draft
+      ? findMarks(draft, version?.warnings ?? [], review.filter((r) => r.вид === 'второ мнение'), transcript)
+      : { fields: new Map(), places: new Map() }),
+    [draft, version, review, transcript],
+  )
+
+  const showTab = (next: 'protocol' | 'review') => {
+    if (next === tab) return
+    if (tab === 'review') reviewScroll.current = pane.current?.scrollTop ?? 0
+    setTab(next)
+    if (next === 'review') setTimeout(() => pane.current?.scrollTo({ top: reviewScroll.current }))
+  }
 
   const markReviewed = (index: number, done: boolean) => {
     if (reviewVersion === null) return
@@ -204,7 +226,7 @@ export function MeetingPage({ id }: { id: number }) {
   }, [draft])
 
   const goTo = (elementId: string) => {
-    setTab('protocol')
+    showTab('protocol')
     setTimeout(() => {
       const element = document.getElementById(elementId)
       if (!element) return
@@ -222,9 +244,9 @@ export function MeetingPage({ id }: { id: number }) {
       } else {
         element.scrollIntoView({ block: 'center', behavior: 'smooth' })
       }
-      document.querySelectorAll('.flash').forEach((e) => e.classList.remove('flash'))
+      document.querySelectorAll('.flash, .target').forEach((e) => e.classList.remove('flash', 'target'))
       void element.offsetWidth // анимацията тръгва отначало
-      element.classList.add('flash')
+      element.classList.add(element.tagName === 'MARK' ? 'target' : 'flash')
     }, 50)
   }
 
@@ -552,7 +574,7 @@ export function MeetingPage({ id }: { id: number }) {
           )}
         </aside>
 
-        <section className="right">
+        <section ref={pane} className={`right${marking && !approved ? ' marking' : ''}`}>
           {job && (
             <div className="card">
               <JobProgress job={job} />
@@ -596,16 +618,30 @@ export function MeetingPage({ id }: { id: number }) {
                 </details>
               )}
               <div className="tabs">
-                <button className={tab === 'protocol' ? 'active' : ''} onClick={() => setTab('protocol')}>
+                <button className={tab === 'protocol' ? 'active' : ''} onClick={() => showTab('protocol')}>
                   Протокол
                 </button>
-                <button className={tab === 'review' ? 'active' : ''} onClick={() => setTab('review')}>
+                <button className={tab === 'review' ? 'active' : ''} onClick={() => showTab('review')}>
                   За преглед ({(version?.warnings.length ?? 0) + review.filter((r) => !r.прегледано).length})
                 </button>
               </div>
               {tab === 'protocol' ? (
                 <>
                 <ProtocolNav protocol={draft} onGo={goTo} />
+                {(version?.warnings.length ?? 0) > 0 && (
+                  <label className="check small">
+                    <input type="checkbox" checked={marking} onChange={(e) => {
+                      setMarking(e.target.checked)
+                      storeMarking(e.target.checked)
+                    }} />
+                    <span>
+                      Оцветявай местата за преглед
+                      <span className="mark-sample важно">важно</span>
+                      <span className="mark-sample дребно">дребно</span>{' '}
+                      <span className="muted">— само на екрана, не влиза в протокола</span>
+                    </span>
+                  </label>
+                )}
                 {draft.вид === 'стенографски' && !readOnly && (
                   <p className="muted small">
                     <button className="small" onClick={restyle} disabled={styling}>
@@ -620,6 +656,8 @@ export function MeetingPage({ id }: { id: number }) {
                   update={update}
                   readOnly={readOnly}
                   warningsByPoint={warningsByPoint}
+                  marks={marks}
+                  onGo={goTo}
                   names={names}
                   members={meeting.members}
                   onSeek={seek}
@@ -633,6 +671,15 @@ export function MeetingPage({ id }: { id: number }) {
                   warnings={version?.warnings ?? []}
                   readOnly={readOnly}
                   onSeek={seek}
+                  marks={marks}
+                  onGo={goTo}
+                  view={reviewView}
+                  onView={setReviewView}
+                  order={order}
+                  onOrder={(next) => {
+                    setOrder(next)
+                    storeOrder(next)
+                  }}
                   onReviewed={markReviewed}
                   setText={(itemId, text) => update((p) => { textField(p, itemId, text) })}
                 />

@@ -136,6 +136,8 @@ must be in Bulgarian.
      ambiguously (714 / 7114) is flagged to be checked against the case file. On the two real
      drafts: 4 warnings for ~300 numbers; a changed digit is caught in 95–98 % of numbers
      with 3+ digits, 72 % with two, 18 % with one (small numbers are spoken all the time).
+     The warning gives the words around the number and its approximate time, found by aligning the statement
+     with the recognized words (2026-12-29; within 10 s for 106 of 109 numbers on ВАдвС).
    - KenLM invents number words from fragments („десет хи осемдесет и седем“ became
      10087 instead of 1087). `spoken.mark_unsure` prepares the draft input: if the same
      words are said elsewhere without the invented one, it is dropped; otherwise the number
@@ -177,7 +179,15 @@ must be in Bulgarian.
      starts up to a minute before the vote. The secretary numbers all decisions from the first
      number and marks votes; nothing is pre-marked. Attendance may change during the meeting, so a
      vote can be copied from the previous decision and corrected.
-     Not done yet: ranking the warnings, protocol export to DOCX/PDF.
+     Warnings are ordered by importance or by time in the recording (`frontend/src/warnings.ts`, 2026-12-29).
+     The group is recognized from the warning's text, so it works for stored versions too — a new wording in
+     `checks.py`/`verbatim.py` that matches nothing counts as important. On ВАдвС 30 of 280 stay in view, the
+     rest (words not recognized in the audio, Latin script, unsure words) are folded.
+     Each warning links to its place in the protocol, and the place is highlighted in the editor
+     (background color, not lines — the user confused those with the browser's spell check)
+     (`frontend/src/marks.ts`): a layer behind the textarea, on screen only — never part of the protocol data
+     or an export. Places are found from the warning's text and times, so keep „…“ and [h:mm:ss] in new ones.
+     Not done yet: protocol export to DOCX/PDF.
 6. **Human editing UI**:
    - Audio player + synchronized transcript (timestamps from bgmasr `words[]`); click a
      word → replay from that point.
