@@ -85,12 +85,12 @@ def test_стенографска_чернова_и_второ_мнение(env)
     assert meeting["protocol_kind"] == "стенографски"
     jobs.run_once(factory, {jobs.ЧЕРНОВА: lambda s, m: jobs.draft_meeting(s, m, client=_Verbatim(), with_proofread=True)})
     done = client.get(f"/meetings/{meeting['id']}").json()
-    assert done["status"] == "корекция чака" and [j["kind"] for j in done["jobs"]] == ["чернова", "корекция"]
+    assert done["status"] == "второ мнение чака" and [j["kind"] for j in done["jobs"]] == ["чернова", "второ мнение"]
     url = f"/meetings/{meeting['id']}/protocol"
     before = client.get(url).json()
     second = _Verbatim()
     second.structure = '{"начала": [], "решения": [{"точка": 1, "откъс": 0, "текст": "Приема бюджета."}]}'
-    jobs.run_once(factory, {jobs.КОРЕКЦИЯ: lambda s, m: jobs.proofread_meeting(s, m, client=second)})
+    jobs.run_once(factory, {jobs.ВТОРО_МНЕНИЕ: lambda s, m: jobs.second_opinion_meeting(s, m, client=second)})
     version = client.get(url).json()
     assert client.get(f"/meetings/{meeting['id']}").json()["status"] == "за преглед"
     # Същата версия и същият текст — нов е само списъкът.
@@ -106,3 +106,12 @@ def test_стенографска_чернова_и_второ_мнение(env)
     protocol["точки"][0]["изказвания"][0]["резюме"] += " Допълнение на секретаря."
     saved = client.put(url, json=protocol).json()
     assert not [w for w in saved["warnings"] if "не са разпознати" in w]
+    # Второ мнение по желание: сравнява се редакцията, а провереното не се връща за преглед.
+    protocol["точки"][0]["решения"] = [{"текст": "Избира комисия.", "час": protocol["точки"][0]["изказвания"][0]["час"]}]
+    client.put(url, json=protocol)
+    ask = f"/meetings/{meeting['id']}/second-opinion"
+    assert client.post(ask).status_code == 202
+    assert client.post(ask).status_code == 409  # вече чака
+    jobs.run_once(factory, {jobs.ВТОРО_МНЕНИЕ: lambda s, m: jobs.second_opinion_meeting(s, m, client=second)})
+    review = client.get(f"{url}?version={version['version']}").json()["review"]
+    assert {(r["след"], r["прегледано"]) for r in review} == {("Приема бюджета.", True), ("Избира комисия.", False)}

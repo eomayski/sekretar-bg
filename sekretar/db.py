@@ -4,7 +4,8 @@ PostgreSQL в работа (``SEKRETAR_DATABASE_URL=postgresql+psycopg://...``),
 SQLite по подразбиране и в тестовете. Транскриптът и протоколът се пазят
 като JSON — схемата им е в :mod:`sekretar.transcript` и :mod:`sekretar.schema`.
 
-Протоколът е версиониран: всяка чернова, корекция и редакция е нов ред.
+Протоколът е версиониран: всяка чернова, корекция и редакция е отделен ред. Промените на
+секретаря се записват върху последната редакция, докато не поиска нова.
 Одобрената версия не се променя — протоколът е документ с правна сила.
 """
 
@@ -120,13 +121,14 @@ class ProtocolVersion(Base):
     model: Mapped[str | None] = mapped_column(String(255), default=None)
     approved: Mapped[bool] = mapped_column(default=False)
     approved_at: Mapped[datetime | None] = mapped_column(default=None)
+    # За редакция — последният запис.
     created_at: Mapped[datetime] = mapped_column(default=_now)
 
     meeting: Mapped[Meeting] = relationship(back_populates="versions")
 
 
 class Job(Base):
-    """Задача за работника: „транскрипция“, „чернова“ или „корекция“."""
+    """Задача за работника: „транскрипция“, „чернова“, „корекция“ или „второ мнение“."""
 
     __tablename__ = "jobs"
 

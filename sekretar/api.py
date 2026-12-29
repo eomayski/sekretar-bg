@@ -534,6 +534,20 @@ def create_app(
         session.commit()
         return job
 
+    @app.post("/meetings/{meeting_id}/second-opinion", response_model=JobOut, status_code=202)
+    def ask_second_opinion(meeting_id: int, session: SessionDep) -> db.Job:
+        """Второ мнение за точките и решенията на готов протокол; текстът не се променя."""
+        meeting = meeting_or_404(session, meeting_id)
+        if meeting.transcript is None or not meeting.versions:
+            raise HTTPException(409, "Второ мнение се иска за готов протокол с транскрипт.")
+        if any(v.approved for v in meeting.versions):
+            raise HTTPException(409, "Протоколът е одобрен.")
+        if any(j.status in ("чака", "работи") for j in meeting.jobs):
+            raise HTTPException(409, "Има незавършена задача за това заседание.")
+        job = jobs.enqueue(session, meeting, jobs.ВТОРО_МНЕНИЕ)
+        session.commit()
+        return job
+
     # --- Протокол ----------------------------------------------------------
 
     @app.get("/meetings/{meeting_id}/protocol", response_model=VersionOut)
@@ -546,20 +560,41 @@ def create_app(
         return _version_out(found[-1])
 
     @app.put("/meetings/{meeting_id}/protocol", response_model=VersionOut)
-    def save_protocol(meeting_id: int, body: Протокол, session: SessionDep) -> VersionOut:
-        """Запазва редакция на секретаря като нова версия и пуска проверките отново."""
+    def save_protocol(meeting_id: int, body: Протокол, session: SessionDep, base: int | None = None,
+                      saved_at: datetime | None = None) -> VersionOut:
+        """Запазва редакцията на секретаря и пуска проверките отново.
+
+        С ``?base=N&saved_at=…`` (отворената версия) презаписва последната редакция;
+        без тях прави нова — вж. :func:`sekretar.jobs.save_edit`.
+        """
         meeting = meeting_or_404(session, meeting_id)
         warnings: list[str] = []
         if meeting.transcript is not None:
             warnings = check_protocol(body, jobs.transcript_of(meeting), glossary=jobs.glossary_terms(meeting),
                                       machine=jobs.machine_draft(meeting))
         try:
-            version = jobs.add_version(session, meeting, "редакция", body, warnings=warnings)
+            version = jobs.save_edit(session, meeting, body, warnings, base, saved_at)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
         meeting.status = "за преглед"
         session.commit()
         return _version_out(version)
+
+    @app.delete("/meetings/{meeting_id}/protocol/{version}", response_model=MeetingOut)
+    def delete_edit(meeting_id: int, version: int, session: SessionDep) -> MeetingOut:
+        """Изтрива редакция на секретаря. Написаното от модел и одобреното не се трият."""
+        meeting = meeting_or_404(session, meeting_id)
+        found = next((v for v in meeting.versions if v.version == version), None)
+        if found is None:
+            raise HTTPException(404, "Няма такава версия на протокола.")
+        if any(v.approved for v in meeting.versions):
+            raise HTTPException(409, "Протоколът е одобрен и не може да се променя.")
+        if found.kind != "редакция" or len(meeting.versions) == 1:
+            raise HTTPException(409, "Изтриват се само редакции — черновата от модела остава.")
+        session.delete(found)
+        session.commit()
+        session.refresh(meeting)
+        return _meeting_out(meeting)
 
     @app.put("/meetings/{meeting_id}/protocol/{version}/review/{index}")
     def mark_reviewed(meeting_id: int, version: int, index: int, body: ReviewedIn,

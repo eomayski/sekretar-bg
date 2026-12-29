@@ -5,8 +5,10 @@
 една по една от един работник (``python -m sekretar.worker``). RQ не работи
 под Windows, а Celery би добавил Redis само за да подрежда задачите.
 
-Стъпките се верижат: транскрипция → чернова → корекция (ако е избрана за
-заседанието или в общите настройки, :mod:`sekretar.settings`) → „за преглед“.
+Стъпките се верижат: транскрипция → чернова → проверка с втори модел (ако е избрана
+за заседанието или в общите настройки, :mod:`sekretar.settings`) → „за преглед“.
+Проверката е корекция при резюме и второ мнение при стенографски протокол; второ
+мнение може да се поиска и за готов протокол.
 """
 
 from __future__ import annotations
@@ -36,6 +38,7 @@ Handler = Callable[[Session, db.Meeting], None]
 ТРАНСКРИПЦИЯ = "транскрипция"
 ЧЕРНОВА = "чернова"
 КОРЕКЦИЯ = "корекция"
+ВТОРО_МНЕНИЕ = "второ мнение"
 
 
 def _now() -> datetime:
@@ -76,7 +79,7 @@ def report_progress(fields: dict) -> None:
 # Токени (с мисленето) на знак от входа, докато няма завършена задача за сравнение:
 # точки 5–7 — ~31 000 токена за ~50 000 знака транскрипт.
 _TOKENS_PER_CHAR = {("чернова", РЕЗЮМЕ): 0.6, ("чернова", СТЕНОГРАФСКИ): 0.45,
-                    ("корекция", СТЕНОГРАФСКИ): 0.25}
+                    ("второ мнение", СТЕНОГРАФСКИ): 0.25, ("второ мнение", РЕЗЮМЕ): 0.25}
 
 
 class _Parts:
@@ -198,6 +201,29 @@ def add_version(
     return version
 
 
+def save_edit(
+    session: Session, meeting: db.Meeting, протокол: Протокол, warnings: list[str],
+    base: int | None = None, saved_at: datetime | None = None,
+) -> db.ProtocolVersion:
+    """Записва промените на секретаря — върху последната редакция или като нова.
+
+    ``base`` е версията, която е отворена. Презаписва се само последната редакция:
+    написаното от модел остава (с него се сравняват редакциите), а стара версия,
+    отворена за редакция, не бива да изтрие по-новата. ``saved_at`` пази от запис
+    върху промени, направени в друг прозорец.
+    """
+    current = latest(meeting)
+    if base is None or current is None or current.version != base or current.kind != "редакция":
+        return add_version(session, meeting, "редакция", протокол, warnings=warnings)
+    if current.approved:
+        raise ValueError("Протоколът е одобрен и не може да се променя.")
+    if saved_at is not None and saved_at != current.created_at:
+        raise ValueError("Тази редакция е записана междувременно от друг прозорец. "
+                         "Изберете „Нова редакция“, за да не се загуби нито едната.")
+    current.data, current.warnings, current.created_at = протокол.model_dump(mode="json"), warnings, _now()
+    return current
+
+
 def machine_draft(meeting: db.Meeting) -> Протокол | None:
     """Последната версия, писана от модел — с нея се познават редакциите на секретаря."""
     for version in reversed(meeting.versions):
@@ -293,7 +319,7 @@ def draft_meeting(
     """Чернова от LLM-а — резюме или стенографски протокол според организацията.
 
     След нея се пуска проверка с втория модел, ако е избрана за заседанието или в
-    общите настройки (:func:`proofread_meeting`).
+    общите настройки: корекция на резюме, второ мнение за стенографски протокол.
     """
     from sekretar.draft import draft_protocol
     from sekretar.verbatim import draft_verbatim
@@ -320,25 +346,21 @@ def draft_meeting(
     if with_proofread is None:
         with_proofread = (meeting.options or {}).get("proofread", common.proofread)
     if with_proofread:
-        enqueue(session, meeting, КОРЕКЦИЯ)
+        enqueue(session, meeting, ВТОРО_МНЕНИЕ if вид == СТЕНОГРАФСКИ else КОРЕКЦИЯ)
     else:
         meeting.status = "за преглед"
 
 
 def proofread_meeting(session: Session, meeting: db.Meeting, client: LlmClient | None = None) -> None:
-    """Проверка с втория модел; списъкът за преглед се пази с версията от модела.
-
-    Резюмето минава през езикова корекция. Стенографският протокол е пряка реч и
-    правилата ѝ (трето лице, минало време) не важат за него: там вторият модел дава
-    второ мнение за точките и решенията, а текстът и версията остават същите.
-    """
+    """Езикова корекция на последната версия; списъкът за преглед се пази с нея."""
     from sekretar.proofread import proofread
 
     current = latest(meeting)
     if current is None:
         raise ValueError("Няма чернова за корекция.")
     if current.data.get("вид") == СТЕНОГРАФСКИ:
-        _second_opinion(session, meeting, client)
+        # Пряката реч не се коригира (правилата са за трето лице, минало време).
+        second_opinion_meeting(session, meeting, client)
         return
     glossary = glossary_terms(meeting)
     _expect(session, КОРЕКЦИЯ, len(json.dumps(current.data, ensure_ascii=False)))
@@ -351,18 +373,36 @@ def proofread_meeting(session: Session, meeting: db.Meeting, client: LlmClient |
     meeting.status = "за преглед"
 
 
-def _second_opinion(session: Session, meeting: db.Meeting, client: LlmClient | None) -> None:
-    from sekretar.second_opinion import second_opinion
+def second_opinion_meeting(session: Session, meeting: db.Meeting, client: LlmClient | None = None) -> None:
+    """Вторият модел определя точките и решенията отново; разликите отиват в списъка за преглед.
+
+    Сравнява се с последната версия, с редакциите. Текстът и версиите не се променят:
+    списъкът се пази с версията от модела, към която са редакциите.
+    """
+    from sekretar.second_opinion import ВИД, second_opinion
+
+    if not meeting.versions:
+        raise ValueError("Няма протокол за проверка.")
 
     transcript = transcript_of(meeting)
-    _expect(session, КОРЕКЦИЯ, len(format_transcript(transcript)), СТЕНОГРАФСКИ)
+    _expect(session, ВТОРО_МНЕНИЕ, len(format_transcript(transcript)), latest(meeting).data.get("вид", РЕЗЮМЕ))
     client = client or _load_model(settings.load().proofread_client())
     parts = _Parts()
     client.on_progress = parts
-    machine = next((v for v in reversed(meeting.versions) if v.kind != "редакция"), meeting.versions[0])
-    review = second_opinion(client, Протокол.model_validate(machine.data), transcript, meeting.agenda,
+
+    def current() -> Протокол:
+        session.expire_all()  # секретарят може да е записал, докато моделът мисли
+        return Протокол.model_validate(latest(meeting).data)
+
+    review = second_opinion(client, current, transcript, meeting.agenda, meeting.organization.name, meeting.date,
                             glossary_terms(meeting), parts.part)
-    machine.review = [r.model_dump() for r in review]
+    machine = next((v for v in reversed(meeting.versions) if v.kind != "редакция"), meeting.versions[0])
+    # Повторно мнение: вече провереното не се връща за преглед.
+    key = lambda r: (r["час"], r["причина"], r["след"])  # noqa: E731
+    done = {key(r) for r in machine.review if r["вид"] == ВИД and r.get("прегледано")}
+    fresh = [r.model_dump() for r in review]
+    machine.review = [r for r in machine.review if r["вид"] != ВИД] + [
+        {**r, "прегледано": r["прегледано"] or key(r) in done} for r in fresh]
     meeting.status = "за преглед"
 
 
@@ -370,4 +410,5 @@ HANDLERS: dict[str, Handler] = {
     ТРАНСКРИПЦИЯ: transcribe_meeting,
     ЧЕРНОВА: draft_meeting,
     КОРЕКЦИЯ: proofread_meeting,
+    ВТОРО_МНЕНИЕ: second_opinion_meeting,
 }

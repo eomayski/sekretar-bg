@@ -24,6 +24,9 @@ import { TranscriptView, type EditWords } from './TranscriptView'
 
 const KIND_LABEL: Record<string, string> = { чернова: 'чернова', корекция: 'след корекция', редакция: 'редакция' }
 
+const savedAt = (iso: string) =>
+  new Date(iso).toLocaleString('bg-BG', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+
 export function MeetingPage({ id }: { id: number }) {
   const [meeting, setMeeting] = useState<Meeting | null>(null)
   const [transcript, setTranscript] = useState<Transcript | null>(null)
@@ -124,6 +127,8 @@ export function MeetingPage({ id }: { id: number }) {
   const approved = meeting?.status === 'одобрен' || (version?.approved ?? false)
   const latest = meeting?.versions.at(-1)?.version
   const readOnly = approved
+  // Написаното от модел и по-старите версии не се презаписват.
+  const overwrites = version?.kind === 'редакция' && version.version === latest
 
   const names = useMemo(() => {
     const set = new Set<string>([...(meeting?.members ?? []), ...(meeting?.present ?? []), ...(meeting?.absent ?? []), ...(draft?.присъстващи ?? [])])
@@ -301,7 +306,7 @@ export function MeetingPage({ id }: { id: number }) {
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  const save = async () => {
+  const save = async (asNew = false) => {
     if (!meeting) return
     setSaving(true)
     setError(null)
@@ -312,8 +317,8 @@ export function MeetingPage({ id }: { id: number }) {
         setTranscript(saved.transcript)
         setTranscriptDirty(false)
       }
-      if (dirty && draft) {
-        const saved = await api.saveProtocol(meeting.id, draft)
+      if ((dirty || asNew) && draft) {
+        const saved = await api.saveProtocol(meeting.id, draft, asNew ? undefined : (version ?? undefined))
         setVersion(saved)
         setDraft(structuredClone(saved.protocol))
         setDirty(false)
@@ -339,6 +344,41 @@ export function MeetingPage({ id }: { id: number }) {
     try {
       const v = await api.approve(meeting.id, version.version)
       setVersion(v)
+      setMeeting(await api.meeting(meeting.id))
+    } catch (e) {
+      fail(e)
+    }
+  }
+
+  const deleteEdit = async () => {
+    if (!meeting || !version) return
+    const ok = window.confirm(
+      `Да се изтрие ли редакция ${version.version}, записана на ${savedAt(version.created_at)}?` +
+        `${dirty ? ' Незапазените промени в нея също ще се загубят.' : ''}\n\nИзтриването не може да се върне. Другите версии остават.`,
+    )
+    if (!ok) return
+    try {
+      const m = await api.deleteVersion(meeting.id, version.version)
+      setMeeting(m)
+      await showVersion(m)
+    } catch (e) {
+      fail(e)
+    }
+  }
+
+  const askSecondOpinion = async () => {
+    if (!meeting) return
+    if (unsaved) {
+      setError('Първо запазете промените — вторият модел се сравнява със запазения протокол.')
+      return
+    }
+    const ok = window.confirm(
+      'Вторият модел ще определи точките и решенията от транскрипта и ще отбележи къде се различават от протокола. ' +
+        'Текстът не се променя.\n\nОтнема около 10–15 минути за час запис.',
+    )
+    if (!ok) return
+    try {
+      await api.secondOpinion(meeting.id)
       setMeeting(await api.meeting(meeting.id))
     } catch (e) {
       fail(e)
@@ -376,16 +416,40 @@ export function MeetingPage({ id }: { id: number }) {
           <select value={version.version} title={version.model ? `Модел: ${version.model}` : undefined} onChange={(e) => changeVersion(Number(e.target.value))}>
             {meeting.versions.map((v) => (
               <option key={v.version} value={v.version}>
-                версия {v.version} — {KIND_LABEL[v.kind] ?? v.kind}
+                {v.version}. {KIND_LABEL[v.kind] ?? v.kind}, {savedAt(v.created_at)}
                 {v.approved ? ' (одобрена)' : ''}
               </option>
             ))}
           </select>
         )}
+        {!approved && version?.kind === 'редакция' && meeting.versions.length > 1 && (
+          <button className="remove" onClick={deleteEdit} disabled={saving} title="Изтрий тази редакция" aria-label="Изтрий тази редакция">
+            ×
+          </button>
+        )}
         {!approved && (draft || transcript) && (
           <>
             {transcript && <button onClick={() => setRedrafting(true)} disabled={busy}>Нова чернова</button>}
-            <button className="primary" onClick={save} disabled={!unsaved || saving}>
+            {transcript && draft && (
+              <button onClick={askSecondOpinion} disabled={busy} title="Втори модел проверява точките и решенията">
+                Второ мнение
+              </button>
+            )}
+            {draft && (
+              <button
+                onClick={() => save(true)}
+                disabled={saving}
+                title="Записва промените в нова редакция; сегашната остава, както е записана"
+              >
+                Нова редакция
+              </button>
+            )}
+            <button
+              className="primary"
+              onClick={() => save()}
+              disabled={!unsaved || saving}
+              title={overwrites ? 'Записва върху тази редакция' : 'Ще направи нова редакция — тази версия остава непроменена'}
+            >
               {saving ? 'Запазване…' : unsaved ? 'Запази' : 'Запазено'}
             </button>
             {draft && (

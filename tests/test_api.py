@@ -112,6 +112,41 @@ def test_целият_поток_до_одобрение(env) -> None:
     assert client.put(f"/meetings/{meeting['id']}/transcript", json=transcript).status_code == 409
 
 
+def test_запазването_презаписва_само_последната_редакция(env) -> None:
+    client, factory = env
+    meeting = _upload(client)
+    while jobs.run_once(factory, HANDLERS):
+        pass
+    url = f"/meetings/{meeting['id']}/protocol"
+
+    def save(text: str, opened: dict | None = None) -> dict:
+        protocol = client.get(url).json()["protocol"]
+        protocol["точки"][0]["обсъждане"] = text
+        params = {"base": opened["version"], "saved_at": opened["created_at"]} if opened else {}
+        response = client.put(url, json=protocol, params=params)
+        return response.json() if response.status_code == 200 else {"status": response.status_code}
+
+    machine = client.get(url).json()
+    first = save("едно", machine)
+    assert (first["version"], first["kind"]) == (3, "редакция")  # написаното от модел остава
+    second = save("две", first)
+    assert second["version"] == 3 and second["protocol"]["точки"][0]["обсъждане"] == "две"
+    assert save("друг прозорец", first) == {"status": 409}
+    assert client.get(url).json()["protocol"]["точки"][0]["обсъждане"] == "две"
+    assert save("три")["version"] == 4  # „нова редакция“
+    assert save("от стара версия", second)["version"] == 5
+    texts = [client.get(f"{url}?version={n}").json()["protocol"]["точки"][0]["обсъждане"] for n in (3, 4, 5)]
+    assert texts == ["две", "три", "от стара версия"]
+    # Изтриват се само редакции; номерата на останалите не се сменят.
+    assert [v["version"] for v in client.delete(f"{url}/4").json()["versions"]] == [1, 2, 3, 5]
+    assert client.delete(f"{url}/4").status_code == 404
+    assert client.delete(f"{url}/2").status_code == 409  # от модела
+    last = client.get(url).json()
+    client.post(f"{url}/5/approve")
+    assert client.delete(f"{url}/3").status_code == 409
+    assert save("късно", last) == {"status": 409}
+
+
 def test_без_транскрипт_чака_транскрипция(env) -> None:
     client, _ = env
     meeting = _upload(client, with_transcript=False)

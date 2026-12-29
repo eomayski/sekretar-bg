@@ -88,9 +88,10 @@ must be in Bulgarian.
      модел“ setting does not proofread the language; Gemma finds the points and decisions again from the raw
      transcript, without seeing the draft, and code lists only the differences (points, decisions, vote
      counts) in `review` of the same version — no new version, the text is not touched. The secretary marks
-     each as checked. Asking a model whether it is sure was not used: it is confident when wrong.
-     On САС 19.07.2023: with the agenda Gemma found 6 of 6 points and 9 of 9 decisions, and the 4 differences
-     from the stored draft were its 2 real errors. Without the agenda, three Qwen drafts: 4 of 5 differences
+     each as checked. The „Второ мнение“ button asks for it on a finished protocol of either kind. Asking a model whether it is sure was not used: it is confident when wrong.
+     On САС 19.07.2023: with the agenda Gemma found 6 of 6 points and 9 of 9 decisions, and the stored
+     summary agreed once its times were read as whole turns (a summary cites the start of the turn, the point may
+     begin minutes later in it), except one point announced at 2:33 and discussed from 2:37. Without the agenda, three Qwen drafts: 4 of 5 differences
      were real or debatable, 1 was Gemma's own miss; one point missed by both models stayed unflagged.
      ВАдвС, 37 min: no differences, rightly. Costs ~10–15 min per 53 min of speech. Gemma often copies the
      JSON schema before the answer; `_strip_json_fence` skips it.
@@ -204,9 +205,10 @@ must be in Bulgarian.
   Queue is the `jobs` table + one worker (`python -m sekretar.worker`), not Celery/RQ
   (decided 2026-12-20): on 8 GB VRAM ASR and LLM can only run one at a time anyway, RQ
   does not run on Windows, and Celery would add Redis just to order jobs. Steps chain
-  транскрипция → чернова → корекция → „за преглед“. Protocol versions are immutable
-  rows (чернова / корекция / редакция); only the latest can be approved, and nothing
-  changes after approval. Unsloth serves one model at a time, so the worker switches them
+  транскрипция → чернова → корекция → „за преглед“. Protocol versions are rows
+  (чернова / корекция / редакция). The secretary's „Запази“ overwrites the latest редакция (user's wish,
+  2026-12-29), „Нова редакция“ keeps it and starts another; what a model wrote and older versions
+  are never overwritten (`jobs.save_edit`). Only the latest can be approved, and nothing changes after approval. Unsloth serves one model at a time, so the worker switches them
   (`sekretar/llm/server.py`, `/v1/load` and `/v1/unload`): GPU freed before ASR, Qwen
   loaded before a draft, Gemma before proofreading. Slow Unsloth calls answer 200 even on
   failure, so the state is re-read from `/v1/models` after each switch. A busy model

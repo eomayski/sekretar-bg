@@ -296,8 +296,15 @@ export const api = {
     request<TranscriptOut>(`/meetings/${id}/transcript`, json('PUT', transcript)),
   protocol: (id: number, version?: number) =>
     request<Version>(`/meetings/${id}/protocol${version ? `?version=${version}` : ''}`),
-  saveProtocol: (id: number, protocol: Протокол) =>
-    request<Version>(`/meetings/${id}/protocol`, json('PUT', protocol)),
+  /** С ``base`` презаписва последната редакция, без него прави нова. */
+  saveProtocol: (id: number, protocol: Протокол, base?: VersionSummary) =>
+    request<Version>(
+      `/meetings/${id}/protocol${base ? `?${new URLSearchParams({ base: String(base.version), saved_at: base.created_at })}` : ''}`,
+      json('PUT', protocol),
+    ),
+  deleteVersion: (id: number, version: number) =>
+    request<Meeting>(`/meetings/${id}/protocol/${version}`, { method: 'DELETE' }),
+  secondOpinion: (id: number) => request<Job>(`/meetings/${id}/second-opinion`, { method: 'POST' }),
   restyleProtocol: (id: number, protocol: Протокол) =>
     request<Протокол>(`/meetings/${id}/protocol/restyle`, json('POST', protocol)),
   approve: (id: number, version: number) =>

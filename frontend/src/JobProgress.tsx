@@ -9,7 +9,7 @@ const STAGE: Record<string, string> = {
   пише: 'моделът пише протокола',
 }
 
-const KIND: Record<string, string> = { транскрипция: 'Транскрипция', чернова: 'Чернова', корекция: 'Проверка с втори модел' }
+const KIND: Record<string, string> = { транскрипция: 'Транскрипция', чернова: 'Чернова', корекция: 'Езикова корекция', 'второ мнение': 'Второ мнение' }
 
 const number = (n: number) => n.toLocaleString('bg-BG')
 

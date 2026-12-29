@@ -4,8 +4,9 @@ import json
 
 from sekretar.llm import LlmClient
 from sekretar.schema import Гласуване, Изказване, Протокол, Решение, Точка
-from sekretar.second_opinion import second_opinion
+from sekretar.second_opinion import compare, second_opinion
 from sekretar.transcript import Transcript, format_timestamp
+from sekretar.verbatim import Structure, _Решение
 
 ТЕКСТОВЕ = ["Откривам заседанието.", "Започваме с наредбата.", "Който е за, да гласува.", "Следващата точка касае хижата.",
             "Приема се единодушно."]
@@ -88,6 +89,21 @@ def test_one_decision_split_in_two_is_not_a_difference():
              _решение("Определя за резервен представител Елисавета Йотова.", за=None)]
     [item] = second_opinion(_Client(НАЧАЛА, части), протокол, _transcript(), [])
     assert item.прегледано
+
+
+def test_summary_time_is_the_whole_turn():
+    """Точката и гласуването са в края на 10-минутна реплика, а резюмето пише началото ѝ."""
+    t = _transcript()
+    t = t.model_copy(update={"turns": [t.turns[0], t.turns[1].model_copy(
+        update={"end": 610.0, "text": " ".join(ТЕКСТОВЕ[1:])})]})
+    протокол = _протокол(("Наредба", [0, 1], [(1, РЕШЕНИЕ, 9)]), ("Хижа", [1], []))
+    found = Structure(starts={0: 1, 3: 2}, добавени={1: "Наредба", 2: "Хижа"},
+                      decisions=[_Решение(точка=1, откъс=2, текст=РЕШЕНИЕ)])
+    pieces = _transcript().turns
+    turns = [(u.start, u.end) for u in t.turns]
+    assert not compare(протокол, found, pieces, [0, 1, 2, 3, 4], [], turns)[0].прегледано
+    протокол.вид = "резюме"
+    assert compare(протокол, found, pieces, [0, 1, 2, 3, 4], [], turns)[0].прегледано
 
 
 def test_no_answer_means_not_checked_and_not_wrong():
