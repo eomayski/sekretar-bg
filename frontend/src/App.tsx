@@ -19,7 +19,7 @@ export default function App() {
   const hash = useHash()
   const match = hash.match(/^#\/meetings\/(\d+)/)
   return (
-    <div className="app">
+    <div className={match ? 'app whole' : 'app'}>
       <header className="topbar">
         <a href="#/" className="brand">Секретар</a>
         <span className="subtitle">чернови на протоколи от заседания</span>

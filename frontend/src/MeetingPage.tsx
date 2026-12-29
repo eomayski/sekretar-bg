@@ -22,6 +22,7 @@ import { formatTime, parseTime } from './time'
 import { BackToWarning, CheckedWarnings, findMarks, opinionText, storedMarking, storeMarking, type Marks } from './marks'
 import { groupOf, isMinor, sortWarnings, storedOrder, storeOrder } from './warnings'
 import { confirmWord, editWords, lastStarted, needsCheck, renameSpeaker } from './transcriptEdit'
+import { ToTop } from './ToTop'
 import { TranscriptView, type EditWords } from './TranscriptView'
 
 const KIND_LABEL: Record<string, string> = { чернова: 'чернова', корекция: 'след корекция', редакция: 'редакция' }
@@ -735,6 +736,7 @@ export function MeetingPage({ id }: { id: number }) {
               </CheckedWarnings.Provider>
             </>
           )}
+          <ToTop pane={pane} />
         </section>
       </div>
     </main>

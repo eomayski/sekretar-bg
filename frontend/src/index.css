@@ -85,7 +85,14 @@ table.meetings { width: 100%; border-collapse: collapse; background: var(--card)
 .badge.busy { background: var(--warn-soft); color: var(--warn); }
 
 /* Екран на заседанието */
-.meeting { display: flex; flex-direction: column; height: calc(100vh - 2.6rem); }
+/* Заседанието заема точно прозореца: превъртат се само колоните, не и страницата. */
+.app.whole { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+.app.whole > main { flex: 1; min-height: 0; overflow-y: auto; }
+.app.whole > .topbar { flex: none; }
+.meeting { display: flex; flex-direction: column; }
+/* Стои под последното поле, за да не го закрива в края на колоната. */
+.to-top { position: sticky; bottom: 0.6rem; z-index: 4; display: flex; justify-content: flex-end; pointer-events: none; }
+.to-top button { pointer-events: auto; display: grid; place-items: center; width: 2.2rem; height: 2.2rem; padding: 0; margin-right: -0.7rem; background: var(--accent); border-color: var(--accent); color: white; border-radius: 999px; box-shadow: 0 2px 8px rgb(0 0 0 / 25%); }
 .meeting-bar { display: flex; align-items: center; gap: 0.7rem; padding: 0.6rem 1.2rem; background: var(--card); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 .meeting-bar select { width: auto; }
 .back { text-decoration: none; white-space: nowrap; }
