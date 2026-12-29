@@ -19,8 +19,8 @@ import { RedraftDialog } from './RedraftDialog'
 import { ReviewPanel, type ReviewView } from './ReviewPanel'
 import { StatusBadge } from './StatusBadge'
 import { formatTime, parseTime } from './time'
-import { findMarks, opinionText, storedMarking, storeMarking } from './marks'
-import { sortWarnings, storedOrder, storeOrder } from './warnings'
+import { BackToWarning, findMarks, opinionText, storedMarking, storeMarking, type Marks } from './marks'
+import { groupOf, isMinor, sortWarnings, storedOrder, storeOrder } from './warnings'
 import { confirmWord, editWords, lastStarted, needsCheck, renameSpeaker } from './transcriptEdit'
 import { TranscriptView, type EditWords } from './TranscriptView'
 
@@ -167,7 +167,7 @@ export function MeetingPage({ id }: { id: number }) {
     return map
   }, [version, draft, review, order])
 
-  const marks = useMemo(
+  const marks = useMemo<Marks>(
     () => (draft
       ? findMarks(draft, version?.warnings ?? [], review.filter((r) => r.вид === 'второ мнение'), transcript)
       : { fields: new Map(), places: new Map() }),
@@ -225,28 +225,54 @@ export function MeetingPage({ id }: { id: number }) {
     return map
   }, [draft])
 
+  const reveal = (element: Element) => {
+    // Само дясната колона — scrollIntoView мести и цялата страница.
+    const pane = element.closest('.right')
+    if (pane) {
+      const r = element.getBoundingClientRect()
+      const box = pane.getBoundingClientRect()
+      // Под лентата с навигацията: дългото започва от горе, краткото е в средата.
+      const nav = (pane.querySelector('.protocol-nav')?.getBoundingClientRect().height ?? 0) + 12
+      const gap = Math.max(nav, nav + (box.height - nav - r.height) / 2)
+      const by = r.top - box.top - gap
+      // Плавно само наблизо: през стотици изказвания превъртането е бавно.
+      pane.scrollTo({ top: pane.scrollTop + by, behavior: Math.abs(by) < 2 * box.height ? 'smooth' : 'auto' })
+    } else {
+      element.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    }
+    document.querySelectorAll('.flash, .target').forEach((e) => e.classList.remove('flash', 'target'))
+  }
+
   const goTo = (elementId: string) => {
     showTab('protocol')
     setTimeout(() => {
       const element = document.getElementById(elementId)
       if (!element) return
-      // Само дясната колона — scrollIntoView мести и цялата страница.
-      const pane = element.closest('.right')
-      if (pane) {
-        const r = element.getBoundingClientRect()
-        const box = pane.getBoundingClientRect()
-        // Под лентата с навигацията: дългото започва от горе, краткото е в средата.
-        const nav = (pane.querySelector('.protocol-nav')?.getBoundingClientRect().height ?? 0) + 12
-        const gap = Math.max(nav, nav + (box.height - nav - r.height) / 2)
-        const by = r.top - box.top - gap
-        // Плавно само наблизо: през стотици изказвания превъртането е бавно.
-        pane.scrollTo({ top: pane.scrollTop + by, behavior: Math.abs(by) < 2 * box.height ? 'smooth' : 'auto' })
-      } else {
-        element.scrollIntoView({ block: 'center', behavior: 'smooth' })
-      }
-      document.querySelectorAll('.flash, .target').forEach((e) => e.classList.remove('flash', 'target'))
+      reveal(element)
       void element.offsetWidth // анимацията тръгва отначало
       element.classList.add(element.tagName === 'MARK' ? 'target' : 'flash')
+    }, 50)
+  }
+
+  /** От дума в черновата към забележките за нея. */
+  const goToWarning = (placeId: string) => {
+    const texts = [...marks.places].flatMap(([text, places]) => (places.some((p) => p.id === placeId) ? [text] : []))
+    if (!texts.length) return
+    const listed = texts.filter((t) => version?.warnings.includes(t))
+    // Свитите групи се разгъват, за да се вижда забележката.
+    setReviewView((view) => ({
+      minor: view.minor || listed.some((t) => isMinor(groupOf(t))),
+      open: { ...view.open, ...Object.fromEntries(listed.map((t) => [groupOf(t), true])) },
+    }))
+    showTab('review')
+    setTimeout(() => {
+      const rows = [...document.querySelectorAll<HTMLElement>('div.review [data-warning]')].filter((e) => texts.includes(e.dataset.warning!))
+      if (!rows.length) return
+      reveal(rows[0])
+      for (const row of rows) {
+        row.classList.add('target')
+        row.querySelectorAll<HTMLElement>('[data-place]').forEach((b) => b.classList.toggle('target', b.dataset.place === placeId))
+      }
     }, 50)
   }
 
@@ -650,19 +676,21 @@ export function MeetingPage({ id }: { id: number }) {
                     „член 36, алинея 4“ → „чл. 36, ал. 4“, „тая“ → „тази“, „2 дни“ → „два дни“. Новите чернови са оформени вече.
                   </p>
                 )}
-                <ProtocolEditor
-                  key={version?.version}
-                  protocol={draft}
-                  update={update}
-                  readOnly={readOnly}
-                  warningsByPoint={warningsByPoint}
-                  marks={marks}
-                  onGo={goTo}
-                  names={names}
-                  members={meeting.members}
-                  onSeek={seek}
-                  onShowTime={selectTime}
-                />
+                <BackToWarning.Provider value={goToWarning}>
+                  <ProtocolEditor
+                    key={version?.version}
+                    protocol={draft}
+                    update={update}
+                    readOnly={readOnly}
+                    warningsByPoint={warningsByPoint}
+                    marks={marks}
+                    onGo={goTo}
+                    names={names}
+                    members={meeting.members}
+                    onSeek={seek}
+                    onShowTime={selectTime}
+                  />
+                </BackToWarning.Provider>
                 </>
               ) : (
                 <ReviewPanel

@@ -42,7 +42,7 @@ export function ReviewPanel({ marks, onGo, view, onView, protocol, review, warni
   const list = (rows: Sorted[], tagged = false) => (
     <ul className="warnings">
       {rows.map((w, i) => (
-        <li key={i}>
+        <li key={i} data-warning={w.text}>
           {tagged && <span className="warning-kind">{GROUPS[w.group]}</span>}
           <WarningText text={w.text} places={marks.places.get(w.text) ?? []} onSeek={onSeek} onGo={onGo} />
         </li>
@@ -63,14 +63,14 @@ export function ReviewPanel({ marks, onGo, view, onView, protocol, review, warni
           {opinions.map(({ item, index }) => {
             const seconds = item.час ? parseTime(item.час) : null
             return (
-              <div key={index} className={`review-item ${item.прегледано ? 'поправка' : 'съмнение'}`}>
+              <div key={index} data-warning={opinionText(item)} className={`review-item ${item.прегледано ? 'поправка' : 'съмнение'}`}>
                 <div className="review-head">
                   {seconds !== null && (
                     <button className="time inline" onClick={() => onSeek(seconds)}>[{item.час}]</button>
                   )}
                   <span className={item.прегледано ? 'muted' : undefined}>{item.причина}</span>
-                  {marks.places.get(opinionText(item))?.map((id) => (
-                    <button key={id} className="time inline place" onClick={() => onGo(id)}>в протокола</button>
+                  {marks.places.get(opinionText(item))?.map(({ id }) => (
+                    <button key={id} className="time inline place" data-place={id} onClick={() => onGo(id)}>в протокола</button>
                   ))}
                 </div>
                 {item.след && <div className="review-texts">„{item.след}“</div>}

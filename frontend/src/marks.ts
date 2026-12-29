@@ -1,5 +1,7 @@
 // Къде в протокола е онова, за което говори предупреждението — за линк и оцветяване.
 // Само на екрана: протоколът не се променя.
+import { createContext } from 'react'
+import { findSlot, type Range, type Slot, type Token } from './align'
 import type { Протокол, Transcript, Точка, ЗаПреглед } from './api'
 import { decisionId, pointAt, pointId, statementId, warningPoint } from './protocol'
 import { parseTime } from './time'
@@ -16,11 +18,15 @@ export interface Mark {
 export interface Marks {
   /** По поле: statementId, `${decisionId}-текст` и т.н. */
   fields: Map<string, Mark[]>
-  /** По предупреждение: id на местата в протокола, в реда им. */
-  places: Map<string, string[]>
+  /** По предупреждение: местата в протокола, в реда им. */
+  places: Map<string, Place[]>
 }
 
-interface Token { word: string; start: number; end: number }
+export interface Place {
+  id: string
+  /** Мястото е само по времето: самата дума не е намерена в черновата. */
+  approximate?: boolean
+}
 
 // Изказванията рядко се сменят, а предупрежденията се търсят наново при всяка редакция.
 const cache = new Map<string, Token[]>()
@@ -33,8 +39,6 @@ function tokens(text: string): Token[] {
   }
   return found
 }
-
-type Range = [number, number]
 
 /** Числото, както го чете sekretar/checks.py: „10 000“ е едно, водещите нули не се броят. */
 function numberRanges(text: string, number: string): Range[] {
@@ -63,18 +67,26 @@ function positioner(p: Протокол, transcript: Transcript | null) {
   }
   const starts = [...new Set(p.точки.flatMap((т) => т.изказвания.map((и) => parseTime(и.час) ?? -1)))]
     .filter((s) => s >= 0).sort((a, b) => a - b)
-  return (час: string, text: string, at: number) => {
+  const span = (час: string): Range => {
+    const start = parseTime(час) ?? 0
+    return [start, starts.find((s) => s > start) ?? Infinity]
+  }
+  const position = (час: string, text: string, at: number) => {
     const start = parseTime(час) ?? 0
     const first = before(start)
     const count = before(starts.find((s) => s > start) ?? Infinity) - first
     return count > 0 ? (Math.min(Math.max(before(at) - first, 0), count) / count) * text.length : 0
   }
+  return { position, span }
 }
+
+// Търсенето по съседни думи е бавно за всяка буква; текстът на другите изказвания не се е променил.
+const slots = new Map<string, Slot | undefined>()
 
 export function findMarks(p: Протокол, warnings: string[], opinions: ЗаПреглед[], transcript: Transcript | null): Marks {
   const fields = new Map<string, Mark[]>()
-  const places = new Map<string, string[]>()
-  const position = positioner(p, transcript)
+  const places = new Map<string, Place[]>()
+  const { position, span } = positioner(p, transcript)
 
   const mark = (field: string, [start, end]: Range, kind: Mark['kind']): string => {
     const list = fields.get(field) ?? []
@@ -98,7 +110,48 @@ export function findMarks(p: Протокол, warnings: string[], opinions: З�
     return found ? mark(field, found, 'място') : field
   }
 
-  const locate = (w: string, group: Group): string[] => {
+  /** Мястото на казаното в този момент — по думите около него. */
+  const slotAt = (и: Точка['изказвания'][number], said: string[], time: string, omitted = false): Slot | undefined => {
+    if (!transcript || !said.length) return undefined
+    const [from, to] = span(и.час)
+    const key = [from, to, time, omitted, said.join(' '), transcript.words.length, и.резюме].join('|')
+    if (!slots.has(key)) {
+      if (slots.size > 3000) slots.clear()
+      const at = parseTime(time) ?? 0
+      const reach = Math.max(400, и.резюме.length * 0.15)
+      slots.set(key, findSlot(tokens(и.резюме), transcript, said, at, [from, to], position(и.час, и.резюме, at), reach, omitted))
+    }
+    return slots.get(key)
+  }
+
+  /** Чутото при разпознаването: поправени имена, несигурни думи, изпуснат текст. */
+  const locateHeard = (w: string, точка: Точка, own: number[]): Place[] => {
+    const found: Place[] = []
+    const add = (place: Place) => { if (!found.some((f) => f.id === place.id)) found.push(place) }
+    const omitted = w.includes('изпуснат текст')
+    for (const m of w.matchAll(/\[([\d:]+)\] „([^“]*)“(?: → „([^“]*)“)?/g)) {
+      const name = m[3] !== undefined
+      const said = tokens(m[3] ?? m[2]).map((t) => t.word)
+      const kind = name || omitted ? 'важно' : 'дребно'
+      let place: Place | undefined
+      for (const i of own) {
+        const и = точка.изказвания[i]
+        const slot = slotAt(и, said, m[1], omitted)
+        // Изпусната несигурна дума („Не“, „А“) не е за оцветяване; линкът пак води точно там.
+        if (slot) place = { id: mark(statementId(точка.номер, i), slot.range, slot.missing && kind === 'дребно' ? 'място' : kind) }
+        else if (name && said.some((word) => word.length > 2)) {
+          // Съседните думи са други, но самото име е там.
+          const range = nearest(said.flatMap((word) => (word.length > 2 ? wordRanges(и.резюме, word) : [])), position(и.час, и.резюме, parseTime(m[1]) ?? 0))
+          if (range) place = { id: mark(statementId(точка.номер, i), range, kind) }
+        }
+        if (place) break
+      }
+      add(place ?? { id: markTime(точка, own[0], parseTime(m[1]) ?? 0), approximate: true })
+    }
+    return found
+  }
+
+  const locate = (w: string, group: Group): (string | Place)[] => {
     const точка = p.точки.find((т) => т.номер === warningPoint(p, w))
     if (!точка) return []
     const kind = isMinor(group) ? 'дребно' : 'важно'
@@ -145,12 +198,16 @@ export function findMarks(p: Протокол, warnings: string[], opinions: З�
       return found.length ? found : [first]
     }
 
-    // „[час] „дума““, „[час] „чуто“ → „дума““ — всяка от своето място в изказването.
-    const names = group === 'имена'
-    if (names || group === 'думи') {
+    if (w.includes(': преслушайте [') || group === 'текст') {
+      const heard = locateHeard(w, точка, own)
+      if (heard.length) return heard
+    }
+
+    // „[час] „дума““ — всяка от своето място в изказването.
+    if (group === 'думи') {
       const found: string[] = []
-      for (const m of w.matchAll(/\[([\d:]+)\] „([^“]*)“(?: → „([^“]*)“)?/g)) {
-        const words = tokens(names ? (m[3] ?? '') : m[2])
+      for (const m of w.matchAll(/\[([\d:]+)\] „([^“]*)“/g)) {
+        const words = tokens(m[2])
         if (!words.length) continue
         for (const i of own) {
           const text = точка.изказвания[i].резюме
@@ -172,17 +229,17 @@ export function findMarks(p: Протокол, warnings: string[], opinions: З�
     }
     const second = [...w.matchAll(/\[([\d:]+)\]/g)][1]?.[1]
     const at = parseTime(second ?? '')
-    return [at === null ? first : markTime(точка, own[0], at)]
+    return [at === null ? first : { id: markTime(точка, own[0], at), approximate: true }]
   }
 
-  for (const w of warnings) places.set(w, locate(w, groupOf(w)))
+  for (const w of warnings) places.set(w, locate(w, groupOf(w)).map((x) => (typeof x === 'string' ? { id: x } : x)))
   for (const r of opinions) {
     const at = parseTime(r.час ?? '')
     const точка = r.час ? p.точки.find((т) => т.номер === pointAt(p, r.час!)) : undefined
     if (at === null || !точка) continue
     const own = p.точки.flatMap((т) => т.решения.map((реш, k) => ({ id: decisionId(т.номер, k), реш }))).find((d) => d.реш.текст === r.след)
     const i = точка.изказвания.findLastIndex((и) => (parseTime(и.час) ?? Infinity) <= at)
-    places.set(opinionText(r), [own ? own.id : i < 0 ? pointId(точка.номер) : markTime(точка, i, at)])
+    places.set(opinionText(r), [own ? { id: own.id } : i < 0 ? { id: pointId(точка.номер) } : { id: markTime(точка, i, at), approximate: true }])
   }
   for (const list of fields.values()) list.sort((a, b) => a.start - b.start)
   return { fields, places }
@@ -190,6 +247,9 @@ export function findMarks(p: Протокол, warnings: string[], opinions: З�
 
 /** Второто мнение като ред в списъка на точката. */
 export const opinionText = (r: ЗаПреглед) => `[${r.час}] ${r.причина}${r.след ? ` „${r.след}“` : ''}`
+
+/** От оцветеното място в черновата обратно към забележката. */
+export const BackToWarning = createContext<(placeId: string) => void>(() => {})
 
 const KEY = 'sekretar.оцветяване'
 export const storedMarking = () => localStorage.getItem(KEY) !== 'не'

@@ -187,6 +187,12 @@ must be in Bulgarian.
      (background color, not lines — the user confused those with the browser's spell check)
      (`frontend/src/marks.ts`): a layer behind the textarea, on screen only — never part of the protocol data
      or an export. Places are found from the warning's text and times, so keep „…“ and [h:mm:ss] in new ones.
+     What was heard (names swapped by KenLM, unsure words, omitted text) is located by the words around it in the
+     transcript (`frontend/src/align.ts`), not by a similar name: the model often rewrites the word itself
+     („Станимир Братоев“ → „Ценимир Братоев“). It looks only near the expected moment and needs matching words on
+     both sides; otherwise the link says „приблизително“. Omitted text colors the words next to the gap.
+     A small arrow above a colored word (`MarkedTextarea`, on screen only) leads back to its warning in the list.
+     On ВАдвС 39 of 42 names and 2 of 2 omitted passages are placed; in the САС summaries 27 of 102 names.
      Not done yet: protocol export to DOCX/PDF.
 6. **Human editing UI**:
    - Audio player + synchronized transcript (timestamps from bgmasr `words[]`); click a

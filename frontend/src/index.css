@@ -138,11 +138,11 @@ ul.warnings li { margin: 0.15rem 0; }
 .warning-group { margin-bottom: 0.7rem; }
 .warning-group summary { cursor: pointer; font-weight: 600; font-size: 0.92rem; margin-bottom: 0.3rem; }
 .place { margin-left: 0.4rem; white-space: nowrap; color: var(--accent); font-size: 0.8rem; }
-.marked { display: grid; flex: 1; min-width: 0; }
+.marked { isolation: isolate; display: grid; flex: 1; min-width: 0; }
 .marked > * { grid-area: 1 / 1; }
 .marked.has-marks textarea { background: transparent; resize: none; }
 /* Точно върху текста на полето: същият шрифт, отстъп, рамка и пренасяне. */
-.marks { z-index: 0; padding: 0.35rem 0.5rem; border: 1px solid transparent; border-radius: 6px; background: white; color: transparent; white-space: pre-wrap; overflow-wrap: break-word; pointer-events: none; user-select: none; }
+.marks { padding: 0.35rem 0.5rem; border: 1px solid transparent; border-radius: 6px; background: white; color: transparent; white-space: pre-wrap; overflow-wrap: break-word; pointer-events: none; user-select: none; }
 .marked.has-marks textarea { z-index: 1; }
 .point-title + .marks { font-weight: 600; font-size: 1rem; }
 .marked.readonly .marks { background: #faf9f6; }
@@ -152,6 +152,16 @@ ul.warnings li { margin: 0.15rem 0; }
 .marking .marks mark.дребно, .mark-sample.дребно { background: #dbe8fb; }
 /* Мястото, към което е водил последният линк — остава, докато не се отиде другаде. */
 .right .marks mark.target { background: #ffe14d; box-shadow: 0 0 0 2px #ffe14d, 0 0 0 4px var(--accent); }
+/* Място между редовете, за да не закрива стрелката буквите. */
+.marked textarea, .marks { line-height: 1.75; }
+/* Стрелка над края на думата — назад към забележката. */
+.marks .back { position: relative; display: none; }
+.marking .marks mark:is(.важно, .дребно) + .back, .marks mark.target + .back { display: inline; }
+.marks .back button { position: absolute; left: -5px; bottom: 14px; z-index: 2; width: 13px; height: 13px; padding: 0; border: 1px solid var(--accent); border-radius: 50%; background: white; color: var(--accent); font: 700 9px/1 sans-serif; pointer-events: auto; cursor: pointer; opacity: 0.75; }
+.marks .back button::before { content: '↩'; }
+.marks .back button:hover { opacity: 1; background: var(--accent); color: white; }
+.review li.target, .review-item.target { background: #fff3a8; outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+.review button.target { background: #ffe14d; font-weight: 700; }
 .mark-sample { border-radius: 3px; padding: 0 0.3rem; margin-left: 0.5rem; }
 .warning-kind { display: block; color: var(--muted); font-size: 0.78rem; }
 
