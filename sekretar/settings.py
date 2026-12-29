@@ -37,6 +37,8 @@ class Stored(BaseModel):
     proofread_model: str | None = None
     proofread: bool | None = None
     asr_device: AsrDevice | None = None
+    # Втора папка за резервните копия (външен диск).
+    backup_dir: str | None = None
 
 
 class Settings(BaseModel):
@@ -50,6 +52,7 @@ class Settings(BaseModel):
     proofread: bool
     asr_device: AsrDevice
     backend: str
+    backup_dir: str | None = None
 
     def draft_client(self) -> LlmClient:
         if self.backend != "openai":  # API модел за разработка — настройва се само от средата
@@ -104,6 +107,20 @@ def normalize_url(url: str) -> str:
     return url
 
 
+def _new_backup_dir(text: str) -> str:
+    """Втората папка трябва да я има и да е извън папката с данните; в нея се прави ``sekretar-backup``."""
+    path = Path(text)
+    if not path.is_absolute() or not path.is_dir():
+        raise ValueError("Няма такава папка. Включете диска и напишете пълния път, например E:\\Архив.")
+    if path.resolve().is_relative_to(_path().parent.resolve()):
+        raise ValueError("Втората папка не може да е в папката с данните на приложението.")
+    try:
+        (path / "sekretar-backup").mkdir(exist_ok=True)
+    except OSError as exc:
+        raise ValueError(f"В тази папка не може да се пише: {exc.strerror}.") from exc
+    return str(path)
+
+
 def load() -> Settings:
     """Действащите настройки: файлът, после средата, после стойностите по подразбиране."""
     stored = _read()
@@ -124,14 +141,15 @@ def load() -> Settings:
         proofread=bool(env_model) if stored.proofread is None else stored.proofread,
         asr_device=stored.asr_device or (env_device if env_device in get_args(AsrDevice) else "auto"),
         backend=os.environ.get("SEKRETAR_LLM_BACKEND", "openai").lower(),
+        backup_dir=stored.backup_dir,
     )
 
 
 def save(
     *, base_url: str, draft_model: str, proofread_model: str, proofread: bool, asr_device: AsrDevice,
-    api_key: str | None = None,
+    api_key: str | None = None, backup_dir: str | None = None,
 ) -> Settings:
-    """Записва настройките. ``api_key``: None — без промяна, празен — маха запазения."""
+    """Записва настройките. ``api_key`` и ``backup_dir``: None — без промяна, празно — маха запазеното."""
     base_url = normalize_url(base_url)
     draft_model, proofread_model = draft_model.strip(), proofread_model.strip()
     if not draft_model or not proofread_model:
@@ -142,6 +160,11 @@ def save(
             raise ValueError("Ключът съдържа недопустими знаци (кирилица или интервал).")
     elif base_url == load().base_url:
         api_key = _read().api_key
+    before = _read().backup_dir
+    chosen = before if backup_dir is None else backup_dir.strip().strip('"') or None
+    if chosen and chosen != before:
+        chosen = _new_backup_dir(chosen)
     _write(Stored(base_url=base_url, api_key=api_key or None, draft_model=draft_model,
-                  proofread_model=proofread_model, proofread=proofread, asr_device=asr_device))
+                  proofread_model=proofread_model, proofread=proofread, asr_device=asr_device,
+                  backup_dir=chosen))
     return load()

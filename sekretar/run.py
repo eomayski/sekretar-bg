@@ -23,6 +23,7 @@ import time
 import webbrowser
 from pathlib import Path
 
+from sekretar.recovery import RESTART_CODE
 from sekretar.worker import single_instance
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -144,7 +145,8 @@ def _interrupt(signum: int, frame: object) -> None:
 
 def main() -> int:
     sys.stdout.reconfigure(encoding="utf-8")
-    env = {**read_env(ROOT / ".env"), **os.environ, "PYTHONUNBUFFERED": "1", "PYTHONUTF8": "1"}
+    env = {**read_env(ROOT / ".env"), **os.environ, "PYTHONUNBUFFERED": "1", "PYTHONUTF8": "1",
+           "SEKRETAR_SUPERVISED": "1"}
 
     if (reason := already_running(env)) is not None:
         print(reason, flush=True)
@@ -162,24 +164,45 @@ def main() -> int:
     else:
         commands.append(("фронтенд", [node, str(vite), "--port", str(FRONTEND_PORT), "--strictPort"], ROOT / "frontend"))
 
+    # Преди API-то: то може да добави колони в базата.
+    copy = [sys.executable, "-m", "sekretar.backup", "--only"]
+    try:
+        subprocess.run([*copy, "local"], cwd=ROOT, env=env, stdin=subprocess.DEVNULL, timeout=120)
+    except subprocess.TimeoutExpired:
+        print("Резервно копие: не стана за 2 минути, продължавам без него.", flush=True)
+
     running: dict[str, subprocess.Popen[str]] = {}
+    second: subprocess.Popen[str] | None = None
     if os.name != "nt":  # услугите са в свои групи — затварянето на терминала ги спира оттук
         signal.signal(signal.SIGTERM, _interrupt)
         signal.signal(signal.SIGHUP, _interrupt)
+
+    def start(name: str, command: list[str], cwd: Path = ROOT) -> subprocess.Popen[str]:
+        process = subprocess.Popen(
+            command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, encoding="utf-8", errors="replace", start_new_session=os.name != "nt",
+        )
+        threading.Thread(target=_forward, args=(name, process), daemon=True).start()
+        return process
+
     try:
         for name, command, cwd in commands:
-            process = subprocess.Popen(
-                command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT, encoding="utf-8", errors="replace",
-                start_new_session=os.name != "nt",
-            )
-            running[name] = process
-            threading.Thread(target=_forward, args=(name, process), daemon=True).start()
+            running[name] = start(name, command, cwd)
+        # Втората папка е отделно: първото копиране на записите отнема минути.
+        second = start("копие", [*copy, "second"])
 
         url = f"http://localhost:{FRONTEND_PORT}"
         opened = False
         deadline = time.monotonic() + 60
         while running:
+            if (api := running.get("api")) and api.poll() == RESTART_CODE:
+                print("Рестартиране…", flush=True)
+                for name, command, cwd in commands:
+                    if name == "фронтенд" and name in running:
+                        continue  # страницата чака API-то да се върне
+                    if name in running:
+                        stop(running[name])
+                    running[name] = start(name, command, cwd)
             for name, process in list(running.items()):
                 if process.poll() is not None:
                     print(f"{name} спря (код {process.returncode}).", flush=True)
@@ -195,7 +218,7 @@ def main() -> int:
         print("Спиране…", flush=True)
         return 0
     finally:
-        for process in running.values():
+        for process in (*running.values(), *([second] if second else [])):
             stop(process)
 
 

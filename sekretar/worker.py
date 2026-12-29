@@ -51,6 +51,11 @@ def main(argv: list[str] | None = None) -> int:
     if lock is None:
         print("Друг работник вече върви — на тази машина трябва да има само един.", file=sys.stderr)
         return 1
+    from sekretar import recovery  # recovery → backup → този модул
+
+    if (problem := recovery.diagnose()) is not None:
+        print(f"{problem.text} Работникът ще тръгне, когато базата се оправи.", file=sys.stderr)
+        return 1
     factory = db.make_session_factory(db.make_engine())
     with factory() as session:
         if (n := jobs.recover(session)):

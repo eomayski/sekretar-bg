@@ -249,6 +249,19 @@ must be in Bulgarian.
   worker re-reads them before every job. The Unsloth key is write-only in the API and bound to
   the address it was entered for (a changed address must never receive the old key). The API
   has no login — it is for this computer only.
+  Backup (`sekretar/backup.py`, 2026-12-29): `sekretar.run` makes one zip (database snapshot, voiceprints, settings
+  without the key) in `data/backup` before the API starts, because the API may add columns; the last 10 and one per
+  month are kept, nothing new when nothing changed. A second folder (external disk, settings page) gets the same zips and the
+  new recordings, in a separate process. It is recognized by its `sekretar-backup` subfolder: without it nothing is written.
+  Restore from the settings page works while the app runs: SQLite writes the copy over the open database in one
+  transaction, refused while a job runs or waits; the current state becomes a new copy first, and the dialog lists what
+  each meeting gains or loses. The command (`--restore`, app stopped) is a last resort. Not encrypted — encryption comes before any cloud folder (user's decision).
+  Recovery mode (`sekretar/recovery.py`, 2026-12-29): the database is checked at every start (`quick_check` — `create_all` does
+  not notice damage in the middle of the file). With a problem the API starts as a small app that offers only what fits the kind:
+  damaged or missing → copy, empty database, restart; busy, full disk, no access → restart only. A missing file in a used
+  installation is a problem, never a silent new database. While running, a database error opens the same page over the screen
+  (unsaved text stays) with restart only; the full check follows it. Restart: the API exits with code 75 and `sekretar.run`
+  starts API and worker again. Nothing is deleted: old files go to `data/backup/преди-…`.
   Members live in `Organization.members` (names only): they feed the attendance list of a new
   meeting (nothing is pre-marked — attendance is legally significant), the glossary and the
   name suggestions. Misheard variants of a name still go in the glossary („име | грешно“).

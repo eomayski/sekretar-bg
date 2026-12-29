@@ -246,6 +246,14 @@ button.edit-para:hover:not(:disabled) { color: var(--accent); }
 .processing summary { cursor: pointer; font-weight: 500; }
 .processing label { margin-top: 0.6rem; }
 .dialog { margin: auto; max-width: 30rem; color: var(--ink); }
+.recovery { max-width: 46rem; }
+.recovery details.card summary { cursor: pointer; }
+.recovery .working { font-weight: 500; }
+.recovery-cover { position: fixed; inset: 0; z-index: 20; overflow: auto; background: var(--bg); }
+.problem-bar { flex: none; margin: 0; border-radius: 0; }
+.dialog.wide { max-width: 44rem; }
+.compare { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+.compare th, .compare td { text-align: left; padding: 0.3rem 0.5rem 0.3rem 0; border-bottom: 1px solid var(--line); }
 .dialog.export { width: 34rem; max-width: 95vw; }
 .dialog::backdrop { background: rgb(0 0 0 / 0.35); }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.8rem; }

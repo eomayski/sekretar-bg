@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { BackupStatus } from './BackupStatus'
 import { api, ASR_DEVICES, type AsrDevice, type ServerModel, type Settings } from './api'
 
 type Connection = { models: ServerModel[] } | { error: string } | null
@@ -56,9 +57,9 @@ export function SettingsPage() {
     setSaving(true)
     setError(null)
     try {
-      const { base_url, draft_model, proofread_model, proofread, asr_device } = form
+      const { base_url, draft_model, proofread_model, proofread, asr_device, backup_dir } = form
       const result = await api.saveSettings({
-        base_url, draft_model, proofread_model, proofread, asr_device,
+        base_url, draft_model, proofread_model, proofread, asr_device, backup_dir: backup_dir ?? '',
         api_key: key || (removeKey ? '' : null),
       })
       setSaved(result)
@@ -157,6 +158,19 @@ export function SettingsPage() {
               {ASR_DEVICES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select>
           </label>
+        </section>
+
+        <section className="card form">
+          <h2>Резервно копие</h2>
+          <label>
+            Втора папка
+            <input value={form.backup_dir ?? ''} placeholder="например E:\Архив — на външен диск"
+              onChange={(e) => change({ backup_dir: e.target.value || null })} />
+            <span className="hint small">
+              Там отиват същите копия и новите записи. В тях има лични данни — пазете диска.
+            </span>
+          </label>
+          <BackupStatus key={saved.backup_dir ?? ''} />
         </section>
 
         {error && <p className="error">{error}</p>}

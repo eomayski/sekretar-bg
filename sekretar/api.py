@@ -13,7 +13,9 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import tempfile
+import threading
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from urllib.parse import quote
@@ -26,9 +28,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import select
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
 
-from sekretar import attendance, db, export, jobs, settings, speaker_hints, voice_samples
+from sekretar import attendance, backup, db, export, jobs, recovery, settings, speaker_hints, voice_samples
 from sekretar.checks import check_protocol
 from sekretar.llm import LlmError
 from sekretar.llm.server import ModelServer
@@ -103,6 +106,8 @@ class SettingsIn(BaseModel):
     asr_device: settings.AsrDevice
     # None — без промяна, празен — маха запазения ключ.
     api_key: str | None = None
+    # None — без промяна, празна — без втора папка.
+    backup_dir: str | None = None
 
 
 class SettingsOut(BaseModel):
@@ -115,6 +120,23 @@ class SettingsOut(BaseModel):
     asr_device: settings.AsrDevice
     key_source: str | None
     backend: str
+    backup_dir: str | None = None
+
+
+class BackupOut(BaseModel):
+    """Кога са последните копия и какво не е наред."""
+
+    running: bool
+    progress: str | None
+    local_dir: str
+    local_at: datetime | None
+    local_checked_at: datetime | None
+    local_error: str | None
+    count: int
+    second_dir: str | None
+    second_at: datetime | None
+    second_error: str | None
+    second_new: bool
 
 
 class ModelOut(BaseModel):
@@ -278,6 +300,14 @@ def create_app(
             raise HTTPException(404, "Няма такова заседание.")
         return meeting
 
+    @app.get("/health")
+    def health() -> dict[str, Any]:
+        return {"state": "ok", "instance": recovery.INSTANCE, "can_restart": recovery.supervised(), "problem": None}
+
+    app.include_router(recovery.router)
+    for error in (DBAPIError, sqlite3.DatabaseError):
+        app.add_exception_handler(error, recovery.on_database_error)
+
     # --- Настройки ---------------------------------------------------------
 
     def current_settings() -> settings.Settings:
@@ -298,6 +328,31 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         return SettingsOut.model_validate(saved, from_attributes=True)
+
+    @app.get("/backup", response_model=BackupOut)
+    def get_backup() -> BackupOut:
+        current_settings()
+        return BackupOut.model_validate(backup.status())
+
+    @app.post("/backup", response_model=BackupOut, status_code=202)
+    def make_backup(new_disk: bool = False) -> BackupOut:
+        """Копието върви отделно: записите може да се копират с минути."""
+        current_settings()
+        if backup.running():
+            raise HTTPException(409, "Вече се прави копие.")
+        threading.Thread(target=backup.run, kwargs={"new_disk": new_disk}, daemon=True).start()
+        return BackupOut.model_validate({**backup.status(), "running": True})
+
+    @app.post("/backup/restore", response_model=BackupOut)
+    def restore_copy(body: recovery.CopyIn) -> BackupOut:
+        """Връща копието. Сегашното състояние първо става ново копие, така че и това е обратимо."""
+        archive = recovery.copy_or_404(body.place, body.name)
+        try:
+            backup.restore_live(archive)
+        except (backup.BackupError, OSError) as exc:
+            raise HTTPException(409, str(exc)) from exc
+        threading.Thread(target=backup.finish_restore, args=(archive,), daemon=True).start()
+        return BackupOut.model_validate(backup.status())
 
     @app.get("/settings/models", response_model=list[ModelOut])
     def list_models() -> list[ModelOut]:
@@ -490,7 +545,11 @@ def create_app(
         session.add(meeting)
         session.flush()
         suffix = Path(recording.filename or "").suffix.lower()
-        target = recordings / str(meeting.id) / f"запис{suffix if _SUFFIX_RE.match(suffix) else ''}"
+        # След връщане на по-старо копие номерът може да е бил на друго заседание — записът му се пази.
+        folder, again = recordings / str(meeting.id), 2
+        while folder.is_dir() and any(folder.iterdir()):
+            folder, again = recordings / f"{meeting.id}-{again}", again + 1
+        target = folder / f"запис{suffix if _SUFFIX_RE.match(suffix) else ''}"
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("wb") as out:
             shutil.copyfileobj(recording.file, out)
@@ -736,6 +795,9 @@ def __getattr__(name: str) -> FastAPI:
     # ``uvicorn sekretar.api:app`` — приложението се създава при първо поискване,
     # за да не отваря база при импорт (тестовете ползват create_app).
     if name == "app":
-        globals()["app"] = application = create_app()
+        problem = recovery.diagnose()
+        if problem is not None:
+            print(f"{problem.text} ({problem.details}) Пускам режима за възстановяване.", flush=True)
+        globals()["app"] = application = recovery.recovery_app(problem) if problem else create_app()
         return application
     raise AttributeError(name)

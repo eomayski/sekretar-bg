@@ -133,6 +133,44 @@ export interface Settings {
   asr_device: AsrDevice
   key_source: string | null
   backend: string
+  /** Втора папка за резервните копия. */
+  backup_dir: string | null
+}
+
+export interface BackupCopy {
+  place: 'local' | 'second'
+  name: string
+  at: string
+  size: number
+}
+
+interface CopyVersion {
+  version: number | null
+  saved_at: string | null
+  approved: boolean
+}
+
+/** Едно заседание в копието и сега; null — няма го. */
+export interface CopyMeeting {
+  date: string
+  organization: string
+  copy: CopyVersion | null
+  now: CopyVersion | null
+}
+
+export interface Backup {
+  running: boolean
+  progress: string | null
+  local_dir: string
+  local_at: string | null
+  local_checked_at: string | null
+  local_error: string | null
+  count: number
+  second_dir: string | null
+  second_at: string | null
+  second_error: string | null
+  /** Папката я има, но на този диск още не е правено копие. */
+  second_new: boolean
 }
 
 /** api_key: null — без промяна, празен — маха записания. */
@@ -275,12 +313,36 @@ export class ApiError extends Error {
   }
 }
 
+/** Базата не може да се ползва (sekretar/recovery.py). */
+export interface Problem {
+  kind: string
+  text: string
+  details: string
+  actions: ('рестарт' | 'копие' | 'нулиране')[]
+}
+
+export interface Health {
+  state: 'ok' | 'recovery'
+  /** Сменя се при всяко пускане на API-то. */
+  instance: string
+  can_restart: boolean
+  problem: Problem | null
+}
+
+interface Done {
+  restarting: boolean
+  missing_recordings: string[]
+}
+
+export const DATABASE_PROBLEM = 'database-problem'
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`/api${path}`, init)
   if (!response.ok) {
     let message = `${response.status} ${response.statusText}`
     try {
       const body = await response.json()
+      if (body.recovery) window.dispatchEvent(new CustomEvent<Problem>(DATABASE_PROBLEM, { detail: body.recovery }))
       if (typeof body.detail === 'string') message = body.detail
       else if (body.detail) message = JSON.stringify(body.detail)
     } catch {
@@ -298,8 +360,17 @@ const json = (method: string, body: unknown): RequestInit => ({
 })
 
 export const api = {
+  health: () => request<Health>('/health'),
+  restart: (force: boolean) => request<Done>('/restart', json('POST', { force })),
+  recoverFromCopy: ({ place, name }: BackupCopy) => request<Done>('/recovery/restore', json('POST', { place, name })),
+  resetDatabase: () => request<Done>('/recovery/reset', json('POST', { confirm: 'нулирай' })),
   settings: () => request<Settings>('/settings'),
   saveSettings: (settings: SettingsIn) => request<Settings>('/settings', json('PUT', settings)),
+  backup: () => request<Backup>('/backup'),
+  makeBackup: (newDisk: boolean) => request<Backup>(`/backup?new_disk=${newDisk}`, { method: 'POST' }),
+  copies: () => request<BackupCopy[]>('/backup/copies'),
+  compareCopy: (copy: BackupCopy) => request<CopyMeeting[]>(`/backup/copies/${copy.place}/${copy.name}`),
+  restoreCopy: ({ place, name }: BackupCopy) => request<Backup>('/backup/restore', json('POST', { place, name })),
   serverModels: () => request<ServerModel[]>('/settings/models'),
   organizations: () => request<Organization[]>('/organizations'),
   createOrganization: (org: OrganizationIn) => request<Organization>('/organizations', json('POST', org)),
