@@ -1,17 +1,18 @@
 import { Fragment, useState, type ReactNode } from 'react'
 import type { Гласуване, Изказване, Поименно, Протокол, Решение, Точка } from './api'
-import { AttendanceField, type Attendance } from './AttendanceField'
+import { FillAttendance } from './FillAttendance'
 import { MarkedTextarea } from './MarkedTextarea'
 import { CheckWarning } from './CheckWarning'
 import type { Mark, Marks } from './marks'
 import { parseTime } from './time'
 import { WarningText } from './WarningText'
 import { groupOf, isMinor } from './warnings'
-import { decisionId, decisionsInOrder, decisionTitle, isUnknownVoice, mergePoint, numberDecisions, pointId, pointsInSequence, splitPoint, statementAt, statementId, voters } from './protocol'
+import { decisionId, decisionsInOrder, decisionTitle, isUnknownVoice, mergePoint, nameUnanimous, numberDecisions, pointId, pointsInSequence, splitPoint, statementAt, statementId, unnamedUnanimous, voters } from './protocol'
 
 export type Update = (change: (p: Протокол) => void) => void
 
 interface Props {
+  meetingId: number
   protocol: Протокол
   update: Update
   readOnly: boolean
@@ -38,9 +39,10 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   )
 }
 
-export function ProtocolEditor({ protocol, update, readOnly, warningsByPoint, marks, onGo, names, members, onSeek, onShowTime }: Props) {
+export function ProtocolEditor({ meetingId, protocol, update, readOnly, warningsByPoint, marks, onGo, names, members, onSeek, onShowTime }: Props) {
   const ordered = decisionsInOrder(protocol)
   const canVote = voters(protocol, members)
+  const unanimous = unnamedUnanimous(protocol, canVote)
   const previousVote = (номер: number, k: number): Поименно | null => {
     const at = ordered.findIndex((d) => d.номер === номер && d.k === k)
     return ordered.slice(0, at).findLast((d) => d.реш.гласуване?.поименно)?.реш.гласуване?.поименно ?? null
@@ -79,13 +81,21 @@ export function ProtocolEditor({ protocol, update, readOnly, warningsByPoint, ma
             />
           </Field>
         </div>
-        {!readOnly && protocol.присъстващи.length === 0 && members.length > 0 && (
-          <FillAttendance members={members} onFill={(present, absent) =>
+        {!readOnly && protocol.присъстващи.length === 0 && (
+          <FillAttendance meetingId={meetingId} members={members} onSeek={onSeek} onFill={(present, absent) =>
             update((p) => { p.присъстващи = present; p.отсъстващи = absent })} />
         )}
         {!readOnly && ordered.length > 0 && (
           <NumberDecisions count={ordered.length} first={ordered[0].реш.номер}
             onNumber={(first) => update((p) => numberDecisions(p, first))} />
+        )}
+        {!readOnly && unanimous.length > 0 && canVote.length > 0 && (
+          <div className="number-decisions">
+            <button onClick={() => update((p) => nameUnanimous(p, canVote))}>
+              Всички присъстващи ({canVote.length}) са „за“ в единодушните решения ({unanimous.length})
+            </button>
+            <span className="muted small">Ако някой е излизал или се е включил по-късно, поправете го в самото решение.</span>
+          </div>
         )}
         {!readOnly && !pointsInSequence(protocol) && (
           <div className="number-decisions">
@@ -115,23 +125,6 @@ export function ProtocolEditor({ protocol, update, readOnly, warningsByPoint, ma
         />
       ))}
     </div>
-  )
-}
-
-/** Присъствието по членове, ако не е въведено при качването. */
-function FillAttendance({ members, onFill }: { members: string[]; onFill: (present: string[], absent: string[]) => void }) {
-  const [value, setValue] = useState<Attendance>({})
-  const marked = (state: string) => members.filter((m) => value[m] === state)
-  const [present, absent] = [marked('присъства'), marked('отсъства')]
-  return (
-    <details className="fill-attendance">
-      <summary>Отбележи присъствието по членове</summary>
-      <AttendanceField members={members} value={value} onChange={setValue} />
-      <button className="primary" disabled={present.length + absent.length < members.length || present.length === 0}
-        onClick={() => onFill(present, absent)}>
-        Попълни в протокола
-      </button>
-    </details>
   )
 }
 
@@ -509,6 +502,7 @@ function NamedVote({ vote, voters, previous, readOnly, onChange }: {
     }
     onChange(next)
   }
+  const rest = everyone.filter((n) => !VOTES.some(([k]) => named[k].includes(n)))
   const total = named.за.length + named.против.length + named.въздържали.length
   return (
     <details className="named" open={total === 0}>
@@ -529,6 +523,11 @@ function NamedVote({ vote, voters, previous, readOnly, onChange }: {
           </li>
         ))}
       </ul>
+      {!readOnly && rest.length > 0 && (
+        <button className="small" onClick={() => onChange({ ...named, за: everyone.filter((n) => named.за.includes(n) || rest.includes(n)) })}>
+          Останалите ({rest.length}) са „за“
+        </button>
+      )}{' '}
       {!readOnly && <button className="small" onClick={() => onChange(null)}>Махни поименния списък</button>}
     </details>
   )

@@ -192,3 +192,17 @@ def test_говорителите_с_предположение(voices) -> None:
     assert speakers["SPEAKER_01"]["suggestion"]["name"] == "Емил Ядков"
     assert speakers["SPEAKER_01"]["suggestion"]["votes"] == 1 and len(speakers["SPEAKER_01"]["pieces"]) == 1
     assert speakers["Иван Петров"]["suggestion"] is None
+
+
+def test_следи_за_присъствието(voices) -> None:
+    client, factory, _, _ = voices
+    meeting = _upload(client)["id"]
+    t = _transcript(("Гост Гостев", 0, "Присъства колегата Петров."), (1, 10, "Да."))
+    with factory() as session:
+        row = session.get(db.Meeting, meeting)
+        row.organization.members = ["Иван Петров", "Асен Ядков"]
+        row.transcript.data = t.model_dump(mode="json")
+        session.commit()
+    rows = client.get(f"/meetings/{meeting}/attendance").json()
+    assert [(r["name"], r["member"], r["statements"], len(r["present"])) for r in rows] == [
+        ("Иван Петров", True, 0, 1), ("Асен Ядков", True, 0, 0), ("Гост Гостев", False, 1, 0)]

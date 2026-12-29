@@ -75,6 +75,8 @@ class Meeting(Base):
     status: Mapped[str] = mapped_column(String(32), default="качен")
     # Изборът за това заседание: proofread, asr_device. Липсващото е по общите настройки.
     options: Mapped[dict[str, Any] | None] = mapped_column(default=None)
+    # За изтегления протокол: номер, часове, кой подписва (protocol_docx.ДанниПротокол).
+    details: Mapped[dict[str, Any] | None] = mapped_column(default=None)
     created_at: Mapped[datetime] = mapped_column(default=_now)
 
     organization: Mapped[Organization] = relationship(back_populates="meetings")

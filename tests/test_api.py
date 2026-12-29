@@ -1,6 +1,7 @@
 """Тестове за API-то и опашката — SQLite във временна папка, LLM-заглушки."""
 
 import json
+from urllib.parse import unquote
 from pathlib import Path
 
 import pytest
@@ -323,3 +324,20 @@ def test_записът_пренася_проверените_а_новата_ч
         session.refresh(found)
         assert jobs.save_edit(session, found, protocol, warnings).checked == warnings[:1]
         assert not jobs.add_version(session, found, "чернова", protocol, warnings=warnings).checked
+
+
+def test_изтегляне_на_протокола(env) -> None:
+    client, factory = env
+    meeting = _upload(client)
+    url = f"/meetings/{meeting['id']}"
+    assert client.get(f"{url}/protocol/download").status_code == 404
+    while jobs.run_once(factory, HANDLERS):
+        pass
+    assert client.get(url).json()["details"]["номер"] == ""
+    details = {**client.get(url).json()["details"], "номер": " 20/а "}
+    assert client.put(f"{url}/details", json=details).json()["номер"] == "20/а"
+    assert client.get(url).json()["details"]["номер"] == "20/а"
+    response = client.get(f"{url}/protocol/download", params={"scope": "решения"})
+    assert response.status_code == 200 and response.content[:2] == b"PK"
+    assert unquote(response.headers["content-disposition"]).endswith(f"протокол-20-а-{meeting['date']}-решения-проект.docx")
+    assert client.get(f"{url}/protocol/download", params={"scope": "друго"}).status_code == 422

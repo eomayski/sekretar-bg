@@ -1,13 +1,17 @@
+import type { ReactNode } from 'react'
+
 export type Attendance = Record<string, 'присъства' | 'отсъства'>
 
 /**
  * Кворумът по списъка на членовете. Нищо не е отбелязано предварително:
  * присъствието влиза в протокола и трябва да е изрично.
  */
-export function AttendanceField({ members, value, onChange }: {
+export function AttendanceField({ members, value, onChange, note }: {
   members: string[]
   value: Attendance
   onChange: (value: Attendance) => void
+  /** Пояснение под името. */
+  note?: (name: string) => ReactNode
 }) {
   const present = members.filter((m) => value[m] === 'присъства').length
   const absent = members.filter((m) => value[m] === 'отсъства').length
@@ -40,6 +44,7 @@ export function AttendanceField({ members, value, onChange }: {
               {state}
             </label>
           ))}
+          {note && <div className="attendance-note muted small">{note(name)}</div>}
         </div>
       ))}
     </fieldset>

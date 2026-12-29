@@ -28,10 +28,11 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from sekretar import db, export, jobs, settings, speaker_hints, voice_samples
+from sekretar import attendance, db, export, jobs, settings, speaker_hints, voice_samples
 from sekretar.checks import check_protocol
 from sekretar.llm import LlmError
 from sekretar.llm.server import ModelServer
+from sekretar.protocol_docx import ДанниПротокол, Обхват, protocol_docx
 from sekretar.schema import ВидПротокол, Протокол
 from sekretar.style import restyle
 from sekretar.transcript import Transcript, format_timestamp
@@ -133,6 +134,7 @@ class MeetingOut(BaseModel):
     protocol_kind: ВидПротокол
     status: str
     options: dict[str, Any] | None = None
+    details: ДанниПротокол
     created_at: datetime
     jobs: list[JobOut]
     versions: list[VersionSummary]
@@ -190,6 +192,22 @@ class SpeakerOut(BaseModel):
     suggestion: SuggestionOut | None = None
 
 
+class MentionOut(BaseModel):
+    time: float
+    text: str
+
+
+class TraceOut(BaseModel):
+    """Какво в записа показва дали човекът е присъствал."""
+
+    name: str
+    member: bool
+    statements: int
+    first: float | None
+    present: list[MentionOut]
+    absent: list[MentionOut]
+
+
 def _lines(text: str | None) -> list[str]:
     return [line.strip() for line in (text or "").splitlines() if line.strip()]
 
@@ -214,7 +232,8 @@ def _meeting_out(m: db.Meeting) -> MeetingOut:
     return MeetingOut(
         id=m.id, organization=m.organization.slug, organization_name=m.organization.name, date=m.date, agenda=m.agenda,
         present=m.present, absent=m.absent, members=m.organization.members or [],
-        protocol_kind=jobs.protocol_kind(m.organization), status=m.status, options=m.options, created_at=m.created_at,
+        protocol_kind=jobs.protocol_kind(m.organization), status=m.status, options=m.options,
+        details=ДанниПротокол.model_validate(m.details or {}), created_at=m.created_at,
         jobs=[JobOut.model_validate(j, from_attributes=True) for j in m.jobs],
         versions=[VersionSummary.model_validate(v, from_attributes=True) for v in m.versions],
         points=len(m.versions[-1].data["точки"]) if m.versions else len(m.agenda),
@@ -418,6 +437,24 @@ def create_app(
             ))
         return result
 
+    @app.get("/meetings/{meeting_id}/attendance", response_model=list[TraceOut])
+    def meeting_attendance(meeting_id: int, session: SessionDep) -> list[TraceOut]:
+        """Следи за присъствието: първо членовете, после другите, които говорят. Нищо не записва."""
+        meeting = meeting_or_404(session, meeting_id)
+        if meeting.transcript is None:
+            raise HTTPException(404, "Заседанието още няма транскрипт.")
+        transcript = jobs.transcript_of(meeting)
+        members = _names(meeting.organization.members or [])
+        voices = [t.speaker for t in transcript.turns if t.text.strip() and not t.speaker.startswith("SPEAKER_")]
+        return [
+            TraceOut(
+                name=s.име, member=s.име in members, statements=s.изказвания, first=s.говори_от,
+                present=[MentionOut(time=q.секунда, text=q.текст) for q in s.присъства[:3]],
+                absent=[MentionOut(time=q.секунда, text=q.текст) for q in s.отсъства[:3]],
+            )
+            for s in attendance.traces(transcript, [*members, *voices])
+        ]
+
     # --- Заседания ---------------------------------------------------------
 
     @app.post("/meetings", response_model=MeetingOut, status_code=201)
@@ -568,6 +605,31 @@ def create_app(
         if not found:
             raise HTTPException(404, "Няма такава версия на протокола.")
         return _version_out(found[-1])
+
+    @app.put("/meetings/{meeting_id}/details", response_model=ДанниПротокол)
+    def save_details(meeting_id: int, body: ДанниПротокол, session: SessionDep) -> ДанниПротокол:
+        """Номер, часове и подписи за изтегления протокол. Самият протокол не се променя."""
+        meeting_or_404(session, meeting_id).details = body.model_dump()
+        session.commit()
+        return body
+
+    @app.get("/meetings/{meeting_id}/protocol/download")
+    def download_protocol(meeting_id: int, session: SessionDep, version: int | None = None,
+                          scope: Обхват = "пълен") -> Response:
+        """Записаната версия като Word: ``?scope=пълен|решения``. Неодобрената е с надпис „ПРОЕКТ“."""
+        meeting = meeting_or_404(session, meeting_id)
+        found = [v for v in meeting.versions if version is None or v.version == version]
+        if not found:
+            raise HTTPException(404, "Няма такава версия на протокола.")
+        chosen = found[-1]
+        details = ДанниПротокол.model_validate(meeting.details or {})
+        content = protocol_docx(Протокол.model_validate(chosen.data), details, scope, chosen.approved)
+        name = "протокол" + (f"-{re.sub(r'[^0-9A-Za-zА-Яа-я]+', '-', details.номер)}" if details.номер else "")
+        filename = f"{name}-{meeting.date}{'-решения' if scope == 'решения' else ''}{'' if chosen.approved else '-проект'}.docx"
+        return Response(content, media_type=export.FORMATS["docx"], headers={
+            "Content-Disposition": f"attachment; filename=\"protocol-{meeting.date}.docx\"; "
+                                   f"filename*=UTF-8''{quote(filename)}",
+        })
 
     @app.put("/meetings/{meeting_id}/protocol", response_model=VersionOut)
     def save_protocol(meeting_id: int, body: Протокол, session: SessionDep, base: int | None = None,

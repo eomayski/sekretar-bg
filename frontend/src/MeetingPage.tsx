@@ -15,6 +15,7 @@ import { ProtocolEditor, type Update } from './ProtocolEditor'
 import { ProtocolNav } from './ProtocolNav'
 import { JobProgress } from './JobProgress'
 import { isUnknownVoice, pointAt, statementId, textField, warningPoint } from './protocol'
+import { ExportDialog } from './ExportDialog'
 import { RedraftDialog } from './RedraftDialog'
 import { ReviewPanel, type ReviewView } from './ReviewPanel'
 import { StatusBadge } from './StatusBadge'
@@ -35,6 +36,7 @@ export function MeetingPage({ id }: { id: number }) {
   const [transcript, setTranscript] = useState<Transcript | null>(null)
   const [version, setVersion] = useState<Version | null>(null)
   const [draft, setDraft] = useState<Протокол | null>(null)
+  const [exporting, setExporting] = useState(false)
   const [redrafting, setRedrafting] = useState(false)
   const [review, setReview] = useState<ЗаПреглед[]>([])
   // Версията, с която се пази списъкът — секретарят отбелязва в нея какво е проверил.
@@ -495,6 +497,7 @@ export function MeetingPage({ id }: { id: number }) {
             ×
           </button>
         )}
+        {draft && version && <button onClick={() => setExporting(true)} title="Целият протокол или само решенията, в Word">Изтегли</button>}
         {!approved && (draft || transcript) && (
           <>
             {transcript && <button onClick={() => setRedrafting(true)} disabled={busy}>Нова чернова</button>}
@@ -528,6 +531,18 @@ export function MeetingPage({ id }: { id: number }) {
           </>
         )}
       </div>
+      {exporting && version && (
+        <ExportDialog
+          meeting={meeting}
+          version={version.version}
+          approved={version.approved}
+          unsaved={dirty}
+          unchecked={version.warnings.filter((w) => !checked.has(w)).length}
+          names={names}
+          onClose={() => setExporting(false)}
+          onSaved={(details) => setMeeting((m) => (m ? { ...m, details } : m))}
+        />
+      )}
       {redrafting && <RedraftDialog meeting={meeting} onClose={() => setRedrafting(false)} onStarted={redraftStarted} />}
       {error && <p className="error bar-error" onClick={() => setError(null)}>{error}</p>}
       {failedJob && meeting.status === 'грешка' && (
@@ -700,6 +715,7 @@ export function MeetingPage({ id }: { id: number }) {
                 <BackToWarning.Provider value={goToWarning}>
                   <ProtocolEditor
                     key={version?.version}
+                    meetingId={id}
                     protocol={draft}
                     update={update}
                     readOnly={readOnly}

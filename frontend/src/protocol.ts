@@ -111,6 +111,22 @@ export function voters(p: Протокол, members: string[]): string[] {
   return own.length ? own : p.присъстващи
 }
 
+/** Единодушните решения без поименен списък; ако е казан друг брой „за“, решението не влиза. */
+export function unnamedUnanimous(p: Протокол, names: string[]): Решение[] {
+  return p.точки.flatMap((т) => т.решения).filter(({ гласуване: г }) =>
+    г?.единодушно && !г.поименно && (г.за === null || г.за === names.length))
+}
+
+/** В единодушните решения всички от ``names`` са „за“. */
+export function nameUnanimous(p: Протокол, names: string[]) {
+  for (const { гласуване: г } of unnamedUnanimous(p, names)) {
+    г!.поименно = { за: [...names], против: [], въздържали: [] }
+    г!.за = names.length
+    г!.против = 0
+    г!.въздържали = 0
+  }
+}
+
 /** Чете или записва текстово поле по id от корекцията (sekretar/proofread.py: _texts). */
 export function textField(p: Протокол, id: string, value?: string): string | null {
   const m = id.match(/^т(\d+)\.(обсъждане|решение|предложение|изказване)(\d+)?$/)

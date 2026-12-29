@@ -54,6 +54,16 @@ export interface Точка {
   основание?: string | null
 }
 
+/** Какво в записа показва дали човекът е присъствал. */
+export interface Trace {
+  name: string
+  member: boolean
+  statements: number
+  first: number | null
+  present: { time: number; text: string }[]
+  absent: { time: number; text: string }[]
+}
+
 export interface Протокол {
   вид: ВидПротокол
   орган: string
@@ -149,6 +159,18 @@ export interface Version extends VersionSummary {
   checked: string[]
 }
 
+/** Каквото го няма в записа и влиза само в изтегления протокол. */
+export interface ДанниПротокол {
+  номер: string
+  заседание: 'редовно' | 'извънредно'
+  начало: string
+  край: string
+  председател: string
+  длъжност: string
+  секретар: string
+  длъжност_секретар: string
+}
+
 export interface Meeting {
   id: number
   organization: string
@@ -161,6 +183,7 @@ export interface Meeting {
   protocol_kind: ВидПротокол
   status: string
   options: MeetingOptions | null
+  details: ДанниПротокол
   created_at: string
   jobs: Job[]
   /** В последната версия на протокола; без протокол — в дневния ред. */
@@ -291,6 +314,7 @@ export const api = {
   ) => request<Voice[]>(`/organizations/${slug}/voices/from-meeting`, json('POST', sample)),
   deleteVoice: (slug: string, id: string) =>
     request<Voice[]>(`/organizations/${slug}/voices/${id}`, { method: 'DELETE' }),
+  attendance: (meetingId: number) => request<Trace[]>(`/meetings/${meetingId}/attendance`),
   speakers: (meetingId: number) => request<MeetingSpeaker[]>(`/meetings/${meetingId}/speakers`),
   meetings: () => request<Meeting[]>('/meetings'),
   meeting: (id: number) => request<Meeting>(`/meetings/${id}`),
@@ -311,6 +335,8 @@ export const api = {
   secondOpinion: (id: number) => request<Job>(`/meetings/${id}/second-opinion`, { method: 'POST' }),
   restyleProtocol: (id: number, protocol: Протокол) =>
     request<Протокол>(`/meetings/${id}/protocol/restyle`, json('POST', protocol)),
+  saveDetails: (id: number, details: ДанниПротокол) =>
+    request<ДанниПротокол>(`/meetings/${id}/details`, json('PUT', details)),
   approve: (id: number, version: number) =>
     request<Version>(`/meetings/${id}/protocol/${version}/approve`, { method: 'POST' }),
   markReviewed: (id: number, version: number, index: number, done: boolean) =>
@@ -323,6 +349,8 @@ export const api = {
 }
 
 export const recordingUrl = (id: number) => `/api/meetings/${id}/recording`
+export const protocolDownloadUrl = (id: number, version: number, scope: 'пълен' | 'решения') =>
+  `/api/meetings/${id}/protocol/download?version=${version}&scope=${encodeURIComponent(scope)}`
 export const transcriptDownloadUrl = (id: number, format: 'docx' | 'txt' | 'srt') =>
   `/api/meetings/${id}/transcript/download?format=${format}`
 

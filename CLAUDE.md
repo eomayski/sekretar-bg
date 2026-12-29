@@ -97,6 +97,10 @@ must be in Bulgarian.
      JSON schema before the answer; `_strip_json_fence` skips it.
    - Attendance (`присъстващи`/`отсъстващи`) is an input from the quorum check, not
      extracted by the LLM: recordings often start after the roll call.
+     When it is empty, `sekretar/attendance.py` (code, 2026-12-29) suggests it from who speaks and whom the chair lists
+     („присъстват колегите …“, „отсъства …“), with quotes; the secretary confirms. Silence is never taken as absence.
+     On ВАдвС: 12 of 12 present and 1 of 3 absent as in the official protocol, none wrong. Named votes of the unanimous
+     decisions can then be filled from the present members with one button; the rest one by one („Останалите … са за“).
    - Long meetings: map-reduce by **time**, not by agenda item (a 2 h 10 min meeting
      had a one-point agenda). Above `SEKRETAR_DRAFT_MAX_CHARS` (48 000) transcript
      characters the draft is made in parts of ~36 000 characters, cut at the longest
@@ -196,7 +200,6 @@ must be in Bulgarian.
      not counted. Saved at once, without a new version; an edit carries the ticks over for warnings whose text is the
      same (`jobs.keep_checked`), a changed warning must be checked again, a new model draft starts without ticks.
      On ВАдвС 39 of 42 names and 2 of 2 omitted passages are placed; in the САС summaries 27 of 102 names.
-     Not done yet: protocol export to DOCX/PDF.
 6. **Human editing UI**:
    - Audio player + synchronized transcript (timestamps from bgmasr `words[]`); click a
      word → replay from that point.
@@ -206,7 +209,12 @@ must be in Bulgarian.
    score table on: completeness, faithfulness (hallucinations), Bulgarian language
    quality, JSON-schema compliance. The Gemma-4-vs-Qwen4 choice is decided by this, not
    by opinion.
-8. **Export** — DOCX/PDF from a fixed template (the official protocol format); archive
+8. **Export** (`sekretar/protocol_docx.py`, 2026-12-29) — Word, the whole protocol or only the decisions, laid out
+   like the published САС protocols (agenda, attendance, „Гласували: …“, „На основание горното, Съветът постанови“,
+   „Р Е Ш Е Н И Е №“). Used for ВАдвС too, whose own layout differs. What the recording does not have (number,
+   hours, who signs) is `Meeting.details`, entered in the download dialog; missing data comes out as dots, never
+   guessed. An unapproved version says „ПРОЕКТ“ on each page. Full names — not the public version. PDF: not done.
+   Original plan: DOCX/PDF from a fixed template (the official protocol format); archive
    per meeting: recording / transcript / approved protocol.
 9. **Two versions of the protocol** (decided 2026-12-19):
    - The draft and the approved protocol keep **full names** of everyone, including
