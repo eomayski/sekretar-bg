@@ -133,6 +133,8 @@ button.time.inline { padding: 0 0.15rem; font-size: inherit; }
 
 ul.warnings { margin: 0 0 0.7rem; padding: 0.4rem 0.6rem 0.4rem 1.5rem; background: var(--warn-soft); border-radius: 6px; color: #5b3d00; font-size: 0.88rem; }
 ul.warnings li { margin: 0.15rem 0; }
+label.checked-warning { display: inline-flex; gap: 0.25rem; align-items: center; margin-left: 0.6rem; white-space: nowrap; color: var(--ok); cursor: pointer; }
+ul.warnings li[data-done] { color: #8a8371; }
 .warning-order { display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; align-items: center; margin-bottom: 0.6rem; }
 .warning-order select { width: auto; }
 .warning-group { margin-bottom: 0.7rem; }

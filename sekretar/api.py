@@ -83,6 +83,11 @@ class ReviewedIn(BaseModel):
     done: bool
 
 
+class CheckedIn(BaseModel):
+    warning: str
+    done: bool
+
+
 class DraftIn(BaseModel):
     """Избор за новата чернова; без поле — както е за заседанието."""
 
@@ -139,6 +144,7 @@ class VersionOut(VersionSummary):
     protocol: Протокол
     review: list[dict[str, Any]]
     warnings: list[str]
+    checked: list[str]
 
 
 class SampleOut(BaseModel):
@@ -219,6 +225,7 @@ def _version_out(v: db.ProtocolVersion) -> VersionOut:
     return VersionOut(
         version=v.version, kind=v.kind, model=v.model, approved=v.approved, created_at=v.created_at,
         protocol=Протокол.model_validate(v.data), review=v.review, warnings=v.warnings,
+        checked=v.checked or [],
     )
 
 
@@ -610,6 +617,18 @@ def create_app(
         found.review = [{**r, "прегледано": body.done} if i == index else r for i, r in enumerate(found.review)]
         session.commit()
         return found.review[index]
+
+    @app.put("/meetings/{meeting_id}/protocol/{version}/checked", response_model=list[str])
+    def mark_checked(meeting_id: int, version: int, body: CheckedIn, session: SessionDep) -> list[str]:
+        """Отбелязва предупреждение като проверено. Протоколът не се променя."""
+        meeting = meeting_or_404(session, meeting_id)
+        found = next((v for v in meeting.versions if v.version == version), None)
+        if found is None or body.warning not in found.warnings:
+            raise HTTPException(404, "Няма такава забележка в тази версия — опреснете страницата.")
+        others = [w for w in found.checked or [] if w != body.warning]
+        found.checked = [*others, body.warning] if body.done else others
+        session.commit()
+        return found.checked
 
     @app.post("/meetings/{meeting_id}/protocol/restyle", response_model=Протокол)
     def restyle_protocol(meeting_id: int, body: Протокол, session: SessionDep) -> Протокол:

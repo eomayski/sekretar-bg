@@ -145,6 +145,8 @@ export interface Version extends VersionSummary {
   protocol: Протокол
   review: ЗаПреглед[]
   warnings: string[]
+  /** Предупрежденията, отбелязани като проверени. */
+  checked: string[]
 }
 
 export interface Meeting {
@@ -313,6 +315,8 @@ export const api = {
     request<Version>(`/meetings/${id}/protocol/${version}/approve`, { method: 'POST' }),
   markReviewed: (id: number, version: number, index: number, done: boolean) =>
     request<ЗаПреглед>(`/meetings/${id}/protocol/${version}/review/${index}`, json('PUT', { done })),
+  markChecked: (id: number, version: number, warning: string, done: boolean) =>
+    request<string[]>(`/meetings/${id}/protocol/${version}/checked`, json('PUT', { warning, done })),
   redraft: (id: number, proofread: boolean | null) =>
     request<Job>(`/meetings/${id}/draft`, json('POST', { proofread })),
   retry: (jobId: number) => request<Job>(`/jobs/${jobId}/retry`, { method: 'POST' }),

@@ -19,7 +19,7 @@ import { RedraftDialog } from './RedraftDialog'
 import { ReviewPanel, type ReviewView } from './ReviewPanel'
 import { StatusBadge } from './StatusBadge'
 import { formatTime, parseTime } from './time'
-import { BackToWarning, findMarks, opinionText, storedMarking, storeMarking, type Marks } from './marks'
+import { BackToWarning, CheckedWarnings, findMarks, opinionText, storedMarking, storeMarking, type Marks } from './marks'
 import { groupOf, isMinor, sortWarnings, storedOrder, storeOrder } from './warnings'
 import { confirmWord, editWords, lastStarted, needsCheck, renameSpeaker } from './transcriptEdit'
 import { TranscriptView, type EditWords } from './TranscriptView'
@@ -44,7 +44,7 @@ export function MeetingPage({ id }: { id: number }) {
   const [tab, setTab] = useState<'protocol' | 'review'>('protocol')
   const [order, setOrder] = useState(storedOrder)
   const [marking, setMarking] = useState(storedMarking)
-  const [reviewView, setReviewView] = useState<ReviewView>({ minor: false, open: {} })
+  const [reviewView, setReviewView] = useState<ReviewView>({ minor: false, hideDone: false, open: {} })
   // Къде беше списъкът за преглед, преди да се отиде до място в протокола.
   const pane = useRef<HTMLElement>(null)
   const reviewScroll = useRef(0)
@@ -154,7 +154,7 @@ export function MeetingPage({ id }: { id: number }) {
     const map = new Map<number, string[]>()
     for (const { text: w } of draft ? sortWarnings(version?.warnings ?? [], draft, order) : []) {
       const номер = draft && !w.includes('преслушайте') ? warningPoint(draft, w) : null
-      if (номер === null) continue
+      if (номер === null || version?.checked.includes(w)) continue
       const list = map.get(номер) ?? []
       list.push(w)
       map.set(номер, list)
@@ -167,11 +167,13 @@ export function MeetingPage({ id }: { id: number }) {
     return map
   }, [version, draft, review, order])
 
+  const checked = useMemo(() => new Set(version?.checked), [version])
+
   const marks = useMemo<Marks>(
     () => (draft
-      ? findMarks(draft, version?.warnings ?? [], review.filter((r) => r.вид === 'второ мнение'), transcript)
+      ? findMarks(draft, version?.warnings ?? [], review.filter((r) => r.вид === 'второ мнение'), transcript, checked)
       : { fields: new Map(), places: new Map() }),
-    [draft, version, review, transcript],
+    [draft, version, review, transcript, checked],
   )
 
   const showTab = (next: 'protocol' | 'review') => {
@@ -187,6 +189,22 @@ export function MeetingPage({ id }: { id: number }) {
       setReview((prev) => prev.map((r, i) => (i === index ? { ...r, прегледано: value } : r)))
     mark(done)
     api.markReviewed(id, reviewVersion, index, done).catch((e) => {
+      mark(!done)
+      fail(e)
+    })
+  }
+
+  /** Отбелязва забележка като проверена — от списъка или при точката, където е и второто мнение. */
+  const markChecked = (warning: string, done: boolean) => {
+    const opinion = review.findIndex((r) => r.вид === 'второ мнение' && opinionText(r) === warning)
+    if (opinion >= 0) return markReviewed(opinion, done)
+    if (!version) return
+    const number = version.version
+    const mark = (value: boolean) =>
+      setVersion((v) => (v && v.version === number
+        ? { ...v, checked: [...v.checked.filter((w) => w !== warning), ...(value ? [warning] : [])] } : v))
+    mark(done)
+    api.markChecked(id, number, warning, done).catch((e) => {
       mark(!done)
       fail(e)
     })
@@ -261,6 +279,7 @@ export function MeetingPage({ id }: { id: number }) {
     const listed = texts.filter((t) => version?.warnings.includes(t))
     // Свитите групи се разгъват, за да се вижда забележката.
     setReviewView((view) => ({
+      hideDone: view.hideDone && !listed.some((t) => checked.has(t)),
       minor: view.minor || listed.some((t) => isMinor(groupOf(t))),
       open: { ...view.open, ...Object.fromEntries(listed.map((t) => [groupOf(t), true])) },
     }))
@@ -648,9 +667,10 @@ export function MeetingPage({ id }: { id: number }) {
                   Протокол
                 </button>
                 <button className={tab === 'review' ? 'active' : ''} onClick={() => showTab('review')}>
-                  За преглед ({(version?.warnings.length ?? 0) + review.filter((r) => !r.прегледано).length})
+                  За преглед ({(version?.warnings.filter((w) => !checked.has(w)).length ?? 0) + review.filter((r) => !r.прегледано).length})
                 </button>
               </div>
+              <CheckedWarnings.Provider value={{ checked, mark: readOnly ? null : markChecked }}>
               {tab === 'protocol' ? (
                 <>
                 <ProtocolNav protocol={draft} onGo={goTo} />
@@ -712,6 +732,7 @@ export function MeetingPage({ id }: { id: number }) {
                   setText={(itemId, text) => update((p) => { textField(p, itemId, text) })}
                 />
               )}
+              </CheckedWarnings.Provider>
             </>
           )}
         </section>

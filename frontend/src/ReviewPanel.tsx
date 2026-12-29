@@ -1,6 +1,8 @@
+import { useContext } from 'react'
 import type { Протокол, ЗаПреглед } from './api'
+import { CheckWarning } from './CheckWarning'
 import { textField } from './protocol'
-import { opinionText, type Marks } from './marks'
+import { CheckedWarnings, opinionText, type Marks } from './marks'
 import { parseTime } from './time'
 import { WarningText } from './WarningText'
 import { GROUPS, isMinor, sortWarnings, type Group, type Sorted, type WarningOrder } from './warnings'
@@ -16,6 +18,8 @@ const KIND_LABEL: Record<ЗаПреглед['вид'], string> = {
 /** Какво е разгънато — помни се, докато секретарят ходи до протокола и обратно. */
 export interface ReviewView {
   minor: boolean
+  /** Скрий проверените. */
+  hideDone: boolean
   open: Record<string, boolean>
 }
 
@@ -37,14 +41,19 @@ interface Props {
 
 export function ReviewPanel({ marks, onGo, view, onView, protocol, review, warnings, order, onOrder, readOnly, onSeek, setText, onReviewed }: Props) {
   const { minor } = view
+  const { checked } = useContext(CheckedWarnings)
   const sorted = sortWarnings(warnings, protocol, order)
+  const left = (rows: Sorted[]) => rows.filter((w) => !checked.has(w.text)).length
+  const done = sorted.length - left(sorted)
+  const count = (rows: Sorted[]) => (left(rows) < rows.length ? `${left(rows)} от ${rows.length}` : rows.length)
   const hidden = sorted.filter((w) => isMinor(w.group)).length
   const list = (rows: Sorted[], tagged = false) => (
     <ul className="warnings">
-      {rows.map((w, i) => (
-        <li key={i} data-warning={w.text}>
+      {rows.filter((w) => !view.hideDone || !checked.has(w.text)).map((w, i) => (
+        <li key={`${w.text}-${i}`} data-warning={w.text} data-done={checked.has(w.text) || undefined}>
           {tagged && <span className="warning-kind">{GROUPS[w.group]}</span>}
           <WarningText text={w.text} places={marks.places.get(w.text) ?? []} onSeek={onSeek} onGo={onGo} />
+          <CheckWarning text={w.text} />
         </li>
       ))}
     </ul>
@@ -87,7 +96,7 @@ export function ReviewPanel({ marks, onGo, view, onView, protocol, review, warni
       )}
 
       <section className="card">
-        <h2>Проверки ({sorted.length})</h2>
+        <h2>Проверки ({count(sorted)})</h2>
         <div className="warning-order">
           <label>
             Подреди{' '}
@@ -100,6 +109,12 @@ export function ReviewPanel({ marks, onGo, view, onView, protocol, review, warni
             <label className="check">
               <input type="checkbox" checked={minor} onChange={(e) => onView({ ...view, minor: e.target.checked })} />
               и дребните ({hidden})
+            </label>
+          )}
+          {done > 0 && (
+            <label className="check">
+              <input type="checkbox" checked={view.hideDone} onChange={(e) => onView({ ...view, hideDone: e.target.checked })} />
+              скрий проверените ({done})
             </label>
           )}
           <span className="muted small">Обновяват се при всяко запазване.</span>
@@ -115,8 +130,8 @@ export function ReviewPanel({ marks, onGo, view, onView, protocol, review, warni
                     const open = e.currentTarget.open
                     if (open !== (view.open[group] ?? !isMinor(group))) onView({ ...view, open: { ...view.open, [group]: open } })
                   }}>
-                  <summary>{GROUPS[group]} ({rows.length})</summary>
-                  {list(rows)}
+                  <summary>{GROUPS[group]} ({count(rows)})</summary>
+                  {(!view.hideDone || left(rows) > 0) && list(rows)}
                 </details>
               )
             })}

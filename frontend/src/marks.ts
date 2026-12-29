@@ -83,12 +83,15 @@ function positioner(p: Протокол, transcript: Transcript | null) {
 // Търсенето по съседни думи е бавно за всяка буква; текстът на другите изказвания не се е променил.
 const slots = new Map<string, Slot | undefined>()
 
-export function findMarks(p: Протокол, warnings: string[], opinions: ЗаПреглед[], transcript: Transcript | null): Marks {
+export function findMarks(p: Протокол, warnings: string[], opinions: ЗаПреглед[], transcript: Transcript | null, checked: Set<string>): Marks {
   const fields = new Map<string, Mark[]>()
   const places = new Map<string, Place[]>()
   const { position, span } = positioner(p, transcript)
 
-  const mark = (field: string, [start, end]: Range, kind: Mark['kind']): string => {
+  // Провереното не се оцветява, но линкът му пак води до мястото.
+  let done = false
+  const mark = (field: string, [start, end]: Range, wanted: Mark['kind']): string => {
+    const kind = done ? 'място' : wanted
     const list = fields.get(field) ?? []
     fields.set(field, list)
     const same = list.find((m) => m.start < end && start < m.end)
@@ -232,7 +235,11 @@ export function findMarks(p: Протокол, warnings: string[], opinions: З�
     return [at === null ? first : { id: markTime(точка, own[0], at), approximate: true }]
   }
 
-  for (const w of warnings) places.set(w, locate(w, groupOf(w)).map((x) => (typeof x === 'string' ? { id: x } : x)))
+  for (const w of warnings) {
+    done = checked.has(w)
+    places.set(w, locate(w, groupOf(w)).map((x) => (typeof x === 'string' ? { id: x } : x)))
+  }
+  done = false
   for (const r of opinions) {
     const at = parseTime(r.час ?? '')
     const точка = r.час ? p.точки.find((т) => т.номер === pointAt(p, r.час!)) : undefined
@@ -250,6 +257,10 @@ export const opinionText = (r: ЗаПреглед) => `[${r.час}] ${r.при�
 
 /** От оцветеното място в черновата обратно към забележката. */
 export const BackToWarning = createContext<(placeId: string) => void>(() => {})
+
+/** Кои забележки са проверени и как се отбелязват. */
+export const CheckedWarnings = createContext<{ checked: Set<string>; mark: ((warning: string, done: boolean) => void) | null }>(
+  { checked: new Set(), mark: null })
 
 const KEY = 'sekretar.оцветяване'
 export const storedMarking = () => localStorage.getItem(KEY) !== 'не'

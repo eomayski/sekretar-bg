@@ -266,3 +266,60 @@ def test_напредъкът_се_натрупва_през_частите(monk
     parts({"етап": "мисли", "токени": 50, "мислене": 50})
     assert seen[-1] == {"етап": "мисли", "токени": 350, "мислене": 250}
     assert {"част": 2, "части": 2} in seen
+
+
+def test_проверените_забележки_остават_след_запис(env) -> None:
+    client, factory = env
+    meeting = _upload(client)
+    while jobs.run_once(factory, HANDLERS):
+        pass
+    url = f"/meetings/{meeting['id']}/protocol"
+    client.put(url, json=client.get(url).json()["protocol"])
+    with factory() as session:
+        version = session.get(db.Meeting, meeting["id"]).versions[-1]
+        number = version.version
+        version.warnings = ["Точка 1: преслушайте [00:01] А", "Точка 1, решение 1: гласували са 9"]
+        session.commit()
+
+    def mark(warning: str, done: bool):
+        return client.put(f"{url}/{number}/checked", json={"warning": warning, "done": done})
+
+    assert client.get(url).json()["checked"] == []
+    assert mark("няма такава", True).status_code == 404
+    first = "Точка 1: преслушайте [00:01] А"
+    assert mark(first, True).json() == [first]
+    assert mark(first, True).json() == [first]
+    assert client.get(url).json()["checked"] == [first]
+    assert mark(first, False).json() == []
+
+
+def test_провереното_важи_само_за_същата_забележка() -> None:
+    checked = ["Точка 2: преслушайте [00:01] А", "Точка 2, решение 1: гласували са 9"]
+    # Точка 2 е станала точка 1: мястото с час се познава, решението може да е друго.
+    now = ["Точка 1: преслушайте [00:01] А", "Точка 1, решение 1: гласували са 9", "Точка 1: преслушайте [00:02] А"]
+    assert jobs.keep_checked(checked, now) == [now[0]]
+    assert jobs.keep_checked(checked, checked) == checked
+    assert jobs.keep_checked(None, now) == []
+
+
+def test_записът_пренася_проверените_а_новата_чернова_не(env) -> None:
+    client, factory = env
+    meeting = _upload(client)
+    while jobs.run_once(factory, HANDLERS):
+        pass
+    with factory() as session:
+        found = session.get(db.Meeting, meeting["id"])
+        protocol = jobs.Протокол.model_validate(found.versions[-1].data)
+        warnings = ["Точка 1: преслушайте [00:01] А", "Точка 1: преслушайте [00:02] Б"]
+        first = jobs.save_edit(session, found, protocol, warnings)
+        session.commit()
+        assert first.checked == []
+        first.checked = warnings[:1]
+        session.commit()
+        session.refresh(found)
+        same = jobs.save_edit(session, found, protocol, warnings, first.version, first.created_at)
+        assert same is first and same.checked == warnings[:1]
+        session.commit()
+        session.refresh(found)
+        assert jobs.save_edit(session, found, protocol, warnings).checked == warnings[:1]
+        assert not jobs.add_version(session, found, "чернова", protocol, warnings=warnings).checked

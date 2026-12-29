@@ -192,6 +192,9 @@ must be in Bulgarian.
      („Станимир Братоев“ → „Ценимир Братоев“). It looks only near the expected moment and needs matching words on
      both sides; otherwise the link says „приблизително“. Omitted text colors the words next to the gap.
      A small arrow above a colored word (`MarkedTextarea`, on screen only) leads back to its warning in the list.
+     A warning can be ticked „проверено“ (`ProtocolVersion.checked`, texts of warnings): it loses its color and is
+     not counted. Saved at once, without a new version; an edit carries the ticks over for warnings whose text is the
+     same (`jobs.keep_checked`), a changed warning must be checked again, a new model draft starts without ticks.
      On ВАдвС 39 of 42 names and 2 of 2 omitted passages are placed; in the САС summaries 27 of 102 names.
      Not done yet: protocol export to DOCX/PDF.
 6. **Human editing UI**:

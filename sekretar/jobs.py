@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from collections.abc import Callable
 from contextvars import ContextVar
@@ -201,6 +202,17 @@ def add_version(
     return version
 
 
+def _same_warning(warning: str) -> str:
+    """Предупреждение с час е същото и когато точката му е получила друг номер."""
+    return re.sub(r"^Точка \d+", "", warning) if "[" in warning else warning
+
+
+def keep_checked(checked: list[str] | None, warnings: list[str]) -> list[str]:
+    """Отбелязаното като проверено, което още важи. Променено предупреждение се проверява наново."""
+    done = {_same_warning(w) for w in checked or []}
+    return [w for w in warnings if _same_warning(w) in done]
+
+
 def save_edit(
     session: Session, meeting: db.Meeting, протокол: Протокол, warnings: list[str],
     base: int | None = None, saved_at: datetime | None = None,
@@ -213,14 +225,19 @@ def save_edit(
     върху промени, направени в друг прозорец.
     """
     current = latest(meeting)
+    opened = next((v for v in meeting.versions if v.version == base), current)
+    checked = keep_checked(opened.checked if opened else None, warnings)
     if base is None or current is None or current.version != base or current.kind != "редакция":
-        return add_version(session, meeting, "редакция", протокол, warnings=warnings)
+        version = add_version(session, meeting, "редакция", протокол, warnings=warnings)
+        version.checked = checked
+        return version
     if current.approved:
         raise ValueError("Протоколът е одобрен и не може да се променя.")
     if saved_at is not None and saved_at != current.created_at:
         raise ValueError("Тази редакция е записана междувременно от друг прозорец. "
                          "Изберете „Нова редакция“, за да не се загуби нито едната.")
     current.data, current.warnings, current.created_at = протокол.model_dump(mode="json"), warnings, _now()
+    current.checked = checked
     return current
 
 

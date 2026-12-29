@@ -117,6 +117,8 @@ class ProtocolVersion(Base):
     # Списъкът от езиковата корекция (ЗаПреглед) и предупрежденията от checks.
     review: Mapped[list[Any]] = mapped_column(default=list)
     warnings: Mapped[list[Any]] = mapped_column(default=list)
+    # Предупрежденията (с текста им), които секретарят е отбелязал като проверени.
+    checked: Mapped[list[Any] | None] = mapped_column(default=None)
     # Моделът, който е написал версията; None за редакция на човек и за стари версии.
     model: Mapped[str | None] = mapped_column(String(255), default=None)
     approved: Mapped[bool] = mapped_column(default=False)

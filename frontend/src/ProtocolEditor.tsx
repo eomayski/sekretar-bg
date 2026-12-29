@@ -2,6 +2,7 @@ import { Fragment, useState, type ReactNode } from 'react'
 import type { Гласуване, Изказване, Поименно, Протокол, Решение, Точка } from './api'
 import { AttendanceField, type Attendance } from './AttendanceField'
 import { MarkedTextarea } from './MarkedTextarea'
+import { CheckWarning } from './CheckWarning'
 import type { Mark, Marks } from './marks'
 import { parseTime } from './time'
 import { WarningText } from './WarningText'
@@ -174,8 +175,9 @@ function PointEditor({ точка, verbatim, warnings, marks, onGo, readOnly, da
   const warningList = (rows: string[]) => (
     <ul className="warnings">
       {rows.map((w, i) => (
-        <li key={i}>
+        <li key={`${w}-${i}`}>
           <WarningText text={w.replace(/^Точка \d+[,:]\s*/, '')} places={marks.places.get(w) ?? []} onSeek={onSeek} onGo={onGo} />
+          <CheckWarning text={w} />
         </li>
       ))}
     </ul>
