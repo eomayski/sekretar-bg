@@ -81,6 +81,19 @@ must be in Bulgarian.
      different prompts): 6 of 6 points; then 5 of 6 plus one invented (a single case split off its point).
      Decisions 9 of 9 both times. In the first run two decisions were filed under a point that, by the model's
      own „начала“, was not open yet: code now moves such a decision and warns. An incomplete agenda is not measured.
+     The „extra“ point is not invented: the chair does say „продължаваме със следващата точка“ there (1:53:04);
+     in the official agenda it is a sub-item. For an added point the model quotes the words that announce it
+     (`Точка.основание`); code keeps the quote only if it is in the transcript and warns when there is none.
+   - Second opinion (`sekretar/second_opinion.py`, 2026-12-29): for a verbatim protocol the „проверка с втори
+     модел“ setting does not proofread the language; Gemma finds the points and decisions again from the raw
+     transcript, without seeing the draft, and code lists only the differences (points, decisions, vote
+     counts) in `review` of the same version — no new version, the text is not touched. The secretary marks
+     each as checked. Asking a model whether it is sure was not used: it is confident when wrong.
+     On САС 19.07.2023: with the agenda Gemma found 6 of 6 points and 9 of 9 decisions, and the 4 differences
+     from the stored draft were its 2 real errors. Without the agenda, three Qwen drafts: 4 of 5 differences
+     were real or debatable, 1 was Gemma's own miss; one point missed by both models stayed unflagged.
+     ВАдвС, 37 min: no differences, rightly. Costs ~10–15 min per 53 min of speech. Gemma often copies the
+     JSON schema before the answer; `_strip_json_fence` skips it.
    - Attendance (`присъстващи`/`отсъстващи`) is an input from the quorum check, not
      extracted by the LLM: recordings often start after the roll call.
    - Long meetings: map-reduce by **time**, not by agenda item (a 2 h 10 min meeting

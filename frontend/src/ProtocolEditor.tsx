@@ -216,6 +216,7 @@ function PointEditor({ точка, verbatim, warnings, readOnly, date, voters, p
                 </button>
               )}
               {!readOnly && <button className="time" onClick={() => change((т) => { т.добавена = false })}>потвърди</button>}
+              {точка.основание && <span className="muted small">по думите „{точка.основание}“</span>}
             </>
           )}
           <span className="spacer" />

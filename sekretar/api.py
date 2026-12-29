@@ -79,6 +79,10 @@ class VersionSummary(BaseModel):
     created_at: datetime
 
 
+class ReviewedIn(BaseModel):
+    done: bool
+
+
 class DraftIn(BaseModel):
     """Избор за новата чернова; без поле — както е за заседанието."""
 
@@ -416,7 +420,7 @@ def create_app(
         present: Annotated[str | None, Form(description="по едно име на ред")] = None,
         absent: Annotated[str | None, Form()] = None,
         transcript: Annotated[UploadFile | None, File(description="готов транскрипт — без ASR")] = None,
-        proofread: Annotated[bool | None, Form(description="езикова корекция след черновата")] = None,
+        proofread: Annotated[bool | None, Form(description="проверка с втори модел след черновата")] = None,
         asr_device: Annotated[settings.AsrDevice | None, Form()] = None,
     ) -> MeetingOut:
         org = session.scalar(select(db.Organization).where(db.Organization.slug == organization))
@@ -556,6 +560,18 @@ def create_app(
         meeting.status = "за преглед"
         session.commit()
         return _version_out(version)
+
+    @app.put("/meetings/{meeting_id}/protocol/{version}/review/{index}")
+    def mark_reviewed(meeting_id: int, version: int, index: int, body: ReviewedIn,
+                      session: SessionDep) -> dict[str, Any]:
+        """Отбелязва място от списъка за преглед като проверено. Протоколът не се променя."""
+        meeting = meeting_or_404(session, meeting_id)
+        found = next((v for v in meeting.versions if v.version == version), None)
+        if found is None or not 0 <= index < len(found.review):
+            raise HTTPException(404, "Няма такова място за преглед.")
+        found.review = [{**r, "прегледано": body.done} if i == index else r for i, r in enumerate(found.review)]
+        session.commit()
+        return found.review[index]
 
     @app.post("/meetings/{meeting_id}/protocol/restyle", response_model=Протокол)
     def restyle_protocol(meeting_id: int, body: Протокол, session: SessionDep) -> Протокол:

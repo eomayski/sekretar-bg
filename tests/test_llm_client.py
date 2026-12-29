@@ -369,6 +369,15 @@ def test_openai_грешка_в_тялото_при_код_200(stream: bool) -> 
         client.chat("s", "u")
 
 
+@pytest.mark.parametrize("indent", [None, 2])
+def test_complete_json_пропуска_преписаната_схема(indent: int | None) -> None:
+    schema = json.dumps(Протокол.model_json_schema(), ensure_ascii=False, indent=indent)
+    merged = json.dumps({"$defs": Протокол.model_json_schema()["$defs"], **json.loads(_валиден_json())}, indent=indent)
+    for answer in (f"{schema} {_валиден_json()}", merged):
+        client = _StubClient([f"```json\n{answer}\n```"])
+        assert client.complete_json("s", "u", Протокол, max_retries=0) == Протокол.model_validate_json(_валиден_json())
+
+
 def test_complete_json_съобщава_опита() -> None:
     client = _StubClient(["не е json", _валиден_json()])
     progress: list[dict] = []

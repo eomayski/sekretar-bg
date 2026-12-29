@@ -137,6 +137,18 @@ def test_decision_goes_to_the_point_open_when_it_is_voted():
     assert draft((1, 3)) == ([1, 0], [])
 
 
+def test_new_point_shows_the_words_that_announce_it_only_if_they_were_said():
+    def draft(основание):
+        протокол, warnings = _draft(_Client(_structure(
+            {"точка": 1, "откъс": 1}, {"точка": 3, "откъс": 3, "заглавие": "Хижа", "основание": основание})), РАЗГОВОР)
+        return протокол.точки[2].основание, warnings
+
+    assert draft("Следващата точка касае хижата") == ("Следващата точка касае хижата", [])
+    for quote in ("Преминаваме към точка трета", None):
+        said, warnings = draft(quote)
+        assert said is None and len(warnings) == 1 and warnings[0].startswith("Точка 3:")
+
+
 def test_server_error_while_editing_stops_the_draft():
     class Broken(_Client):
         def chat(self, system, user):

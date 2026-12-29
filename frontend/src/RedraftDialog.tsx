@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, type Meeting } from './api'
 
-/** Потвърждение за нова чернова с избор дали след нея да има езикова корекция. */
+/** Потвърждение за нова чернова с избор дали след нея да има проверка с втори модел. */
 export function RedraftDialog({ meeting, onClose, onStarted }: {
   meeting: Meeting
   onClose: () => void
@@ -23,7 +23,7 @@ export function RedraftDialog({ meeting, onClose, onStarted }: {
   const start = async () => {
     setSending(true)
     try {
-      await api.redraft(meeting.id, summary ? proofread : null)
+      await api.redraft(meeting.id, proofread)
       onStarted()
     } catch (e) {
       setError((e as Error).message)
@@ -38,15 +38,16 @@ export function RedraftDialog({ meeting, onClose, onStarted }: {
         Моделът ще състави {summary ? 'протокол с резюмета' : 'стенографски протокол'} от транскрипта. Текущите версии остават в
         историята. Видът се избира от „Организации“.
       </p>
-      {summary && (
-        <>
-          <label className="check">
-            <input type="checkbox" checked={proofread ?? false} onChange={(e) => setProofread(e.target.checked)} />
-            Езикова корекция след черновата
-          </label>
-          <p className="hint small">При дълги заседания корекцията е бавна и може да не успее; черновата остава.</p>
-        </>
-      )}
+      <label className="check">
+        <input type="checkbox" checked={proofread ?? false} onChange={(e) => setProofread(e.target.checked)} />
+        Проверка с втори модел след черновата
+      </label>
+      <p className="hint small">
+        {summary
+          ? 'Поправя езика на текстовете.'
+          : 'Определя точките и решенията независимо и отбелязва къде се различават от черновата. Текстът не се променя.'}{' '}
+        При дълги заседания е бавна и може да не успее; черновата остава.
+      </p>
       {error && <p className="error">{error}</p>}
       <div className="dialog-actions">
         <button onClick={() => dialog.current?.close()}>Отказ</button>

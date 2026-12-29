@@ -141,7 +141,7 @@ export function SettingsPage() {
           )}
           <ModelField label="Чернова" value={form.draft_model} models={models}
             onChange={(draft_model) => change({ draft_model })} />
-          <ModelField label="Езикова корекция" value={form.proofread_model} models={models}
+          <ModelField label="Втори модел за проверка" value={form.proofread_model} models={models}
             onChange={(proofread_model) => change({ proofread_model })} />
         </section>
 
@@ -149,7 +149,7 @@ export function SettingsPage() {
           <h2>По подразбиране за всяко заседание</h2>
           <label className="check">
             <input type="checkbox" checked={form.proofread} onChange={(e) => change({ proofread: e.target.checked })} />
-            Езикова корекция след черновата
+            Проверка с втори модел след черновата
           </label>
           <label>
             Разпознаване на речта

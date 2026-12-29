@@ -70,22 +70,37 @@ def test_видът_на_протокола_се_избира_и_пази(env) -
 
 
 class _Verbatim(LlmClient):
+    structure = '{"начала": [], "решения": []}'
+
     def chat(self, system, user):
         if "ОТКЪСИ:" not in user:
-            return '{"начала": [], "решения": []}'
+            return self.structure
         return re.sub(r"(?m)^(#\d+) \[[^\]]*\]", r"\1", user.split("ОТКЪСИ:\n")[1])
 
 
-def test_стенографска_чернова_без_езикова_корекция(env) -> None:
+def test_стенографска_чернова_и_второ_мнение(env) -> None:
     client, factory = env
     client.put("/organizations/sak", json={"slug": "sak", "name": "Общински съвет", "protocol_kind": "стенографски"})
     meeting = _upload(client)
     assert meeting["protocol_kind"] == "стенографски"
     jobs.run_once(factory, {jobs.ЧЕРНОВА: lambda s, m: jobs.draft_meeting(s, m, client=_Verbatim(), with_proofread=True)})
     done = client.get(f"/meetings/{meeting['id']}").json()
-    assert done["status"] == "за преглед" and [j["kind"] for j in done["jobs"]] == ["чернова"]
+    assert done["status"] == "корекция чака" and [j["kind"] for j in done["jobs"]] == ["чернова", "корекция"]
     url = f"/meetings/{meeting['id']}/protocol"
-    protocol = client.get(url).json()["protocol"]
+    before = client.get(url).json()
+    second = _Verbatim()
+    second.structure = '{"начала": [], "решения": [{"точка": 1, "откъс": 0, "текст": "Приема бюджета."}]}'
+    jobs.run_once(factory, {jobs.КОРЕКЦИЯ: lambda s, m: jobs.proofread_meeting(s, m, client=second)})
+    version = client.get(url).json()
+    assert client.get(f"/meetings/{meeting['id']}").json()["status"] == "за преглед"
+    # Същата версия и същият текст — нов е само списъкът.
+    assert version["version"] == before["version"] and version["protocol"] == before["protocol"]
+    assert [(r["вид"], r["след"], r["прегледано"]) for r in version["review"]] == [("второ мнение", "Приема бюджета.", False)]
+    mark = f"{url}/{version['version']}/review"
+    assert client.put(f"{mark}/0", json={"done": True}).json()["прегледано"] is True
+    assert client.get(url).json()["review"][0]["прегледано"] is True
+    assert client.put(f"{mark}/1", json={"done": True}).status_code == 404
+    protocol = version["protocol"]
     assert protocol["вид"] == "стенографски"
     # Думите, дописани от секретаря, не са предупреждение.
     protocol["точки"][0]["изказвания"][0]["резюме"] += " Допълнение на секретаря."

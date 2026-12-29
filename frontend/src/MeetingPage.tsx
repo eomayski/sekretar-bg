@@ -14,7 +14,7 @@ import {
 import { ProtocolEditor, type Update } from './ProtocolEditor'
 import { ProtocolNav } from './ProtocolNav'
 import { JobProgress } from './JobProgress'
-import { isUnknownVoice, statementId, textField, warningPoint } from './protocol'
+import { isUnknownVoice, pointAt, statementId, textField, warningPoint } from './protocol'
 import { RedraftDialog } from './RedraftDialog'
 import { ReviewPanel } from './ReviewPanel'
 import { StatusBadge } from './StatusBadge'
@@ -31,6 +31,8 @@ export function MeetingPage({ id }: { id: number }) {
   const [draft, setDraft] = useState<Протокол | null>(null)
   const [redrafting, setRedrafting] = useState(false)
   const [review, setReview] = useState<ЗаПреглед[]>([])
+  // Версията, с която се пази списъкът — секретарят отбелязва в нея какво е проверил.
+  const [reviewVersion, setReviewVersion] = useState<number | null>(null)
   const [dirty, setDirty] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
@@ -47,17 +49,22 @@ export function MeetingPage({ id }: { id: number }) {
 
   const fail = (e: unknown) => setError((e as Error).message)
 
+  // Списъкът от втория модел е към последната версия, писана от модел — показва се и
+  // след като секретарят е запазил своя редакция върху нея.
+  const showReview = useCallback(async (m: Meeting, v: Version) => {
+    const source = m.versions.findLast((s) => s.kind !== 'редакция' && s.version <= v.version)
+    const from = !source || source.version === v.version ? v : await api.protocol(m.id, source.version)
+    setReview(from.review)
+    setReviewVersion(from.version)
+  }, [])
+
   const showVersion = useCallback(async (m: Meeting, number?: number) => {
     const v = await api.protocol(m.id, number)
     setVersion(v)
     setDraft(structuredClone(v.protocol))
     setDirty(false)
-    // Списъкът от езиковата корекция е към версия „корекция“ — показва се и след
-    // като секретарят е запазил своя редакция върху нея.
-    const source = [...m.versions].reverse().find((s) => s.kind === 'корекция' && s.version <= v.version)
-    if (v.review.length || !source) setReview(v.review)
-    else setReview((await api.protocol(m.id, source.version)).review)
-  }, [])
+    await showReview(m, v)
+  }, [showReview])
 
   useEffect(() => {
     api.meeting(id).then(async (m) => {
@@ -77,13 +84,15 @@ export function MeetingPage({ id }: { id: number }) {
         const before = meeting?.versions.length ?? 0
         setMeeting(m)
         if (m.versions.length !== before && !dirty) await showVersion(m)
+        // Второто мнение не прави нова версия — опреснява се само списъкът.
+        else if (!isBusy(m) && m.versions.length) await showReview(m, await api.protocol(m.id, version?.version))
         if (!transcript) api.transcript(id).then((t) => setTranscript(t.transcript), () => {})
       } catch (e) {
         fail(e)
       }
     }, 5000)
     return () => clearInterval(timer)
-  }, [busy, id, meeting, dirty, transcript, showVersion])
+  }, [busy, id, meeting, dirty, transcript, version, showVersion, showReview])
 
   // Предупреждение при затваряне с незапазени промени.
   const unsaved = dirty || transcriptDirty
@@ -137,8 +146,24 @@ export function MeetingPage({ id }: { id: number }) {
       list.push(w)
       map.set(номер, list)
     }
+    for (const r of review) {
+      if (r.вид !== 'второ мнение' || r.прегледано || !r.час || !draft) continue
+      const номер = pointAt(draft, r.час)
+      if (номер !== null) map.set(номер, [...(map.get(номер) ?? []), `[${r.час}] ${r.причина}${r.след ? ` „${r.след}“` : ''}`])
+    }
     return map
-  }, [version, draft])
+  }, [version, draft, review])
+
+  const markReviewed = (index: number, done: boolean) => {
+    if (reviewVersion === null) return
+    const mark = (value: boolean) =>
+      setReview((prev) => prev.map((r, i) => (i === index ? { ...r, прегледано: value } : r)))
+    mark(done)
+    api.markReviewed(id, reviewVersion, index, done).catch((e) => {
+      mark(!done)
+      fail(e)
+    })
+  }
 
   const changeTranscript = useCallback((change: (t: Transcript) => Transcript) => {
     setTranscript((prev) => (prev ? change(prev) : prev))
@@ -511,7 +536,7 @@ export function MeetingPage({ id }: { id: number }) {
                   Протокол
                 </button>
                 <button className={tab === 'review' ? 'active' : ''} onClick={() => setTab('review')}>
-                  За преглед ({(version?.warnings.length ?? 0) + review.length})
+                  За преглед ({(version?.warnings.length ?? 0) + review.filter((r) => !r.прегледано).length})
                 </button>
               </div>
               {tab === 'protocol' ? (
@@ -544,6 +569,7 @@ export function MeetingPage({ id }: { id: number }) {
                   warnings={version?.warnings ?? []}
                   readOnly={readOnly}
                   onSeek={seek}
+                  onReviewed={markReviewed}
                   setText={(itemId, text) => update((p) => { textField(p, itemId, text) })}
                 />
               )}

@@ -75,7 +75,8 @@ def report_progress(fields: dict) -> None:
 
 # Токени (с мисленето) на знак от входа, докато няма завършена задача за сравнение:
 # точки 5–7 — ~31 000 токена за ~50 000 знака транскрипт.
-_TOKENS_PER_CHAR = {("чернова", РЕЗЮМЕ): 0.6, ("чернова", СТЕНОГРАФСКИ): 0.45}
+_TOKENS_PER_CHAR = {("чернова", РЕЗЮМЕ): 0.6, ("чернова", СТЕНОГРАФСКИ): 0.45,
+                    ("корекция", СТЕНОГРАФСКИ): 0.25}
 
 
 class _Parts:
@@ -291,9 +292,8 @@ def draft_meeting(
 ) -> None:
     """Чернова от LLM-а — резюме или стенографски протокол според организацията.
 
-    След резюме се пуска корекция, ако е избрана за заседанието или в общите
-    настройки. Стенографският протокол е пряка реч: правилата на корекцията
-    (трето лице, минало време) не важат за него.
+    След нея се пуска проверка с втория модел, ако е избрана за заседанието или в
+    общите настройки (:func:`proofread_meeting`).
     """
     from sekretar.draft import draft_protocol
     from sekretar.verbatim import draft_verbatim
@@ -312,7 +312,6 @@ def draft_meeting(
     warnings: list[str] = []
     if вид == СТЕНОГРАФСКИ:
         протокол, warnings = draft_verbatim(*args, **inputs)
-        with_proofread = False
     else:
         протокол = draft_protocol(*args, **inputs)
     add_version(session, meeting, ЧЕРНОВА, протокол,
@@ -327,14 +326,20 @@ def draft_meeting(
 
 
 def proofread_meeting(session: Session, meeting: db.Meeting, client: LlmClient | None = None) -> None:
-    """Езикова корекция на последната версия; списъкът за преглед се пази с нея."""
+    """Проверка с втория модел; списъкът за преглед се пази с версията от модела.
+
+    Резюмето минава през езикова корекция. Стенографският протокол е пряка реч и
+    правилата ѝ (трето лице, минало време) не важат за него: там вторият модел дава
+    второ мнение за точките и решенията, а текстът и версията остават същите.
+    """
     from sekretar.proofread import proofread
 
     current = latest(meeting)
     if current is None:
         raise ValueError("Няма чернова за корекция.")
     if current.data.get("вид") == СТЕНОГРАФСКИ:
-        raise ValueError("Езиковата корекция е само за протокол с резюмета.")
+        _second_opinion(session, meeting, client)
+        return
     glossary = glossary_terms(meeting)
     _expect(session, КОРЕКЦИЯ, len(json.dumps(current.data, ensure_ascii=False)))
     client = client or _load_model(settings.load().proofread_client())
@@ -343,6 +348,21 @@ def proofread_meeting(session: Session, meeting: db.Meeting, client: LlmClient |
     add_version(session, meeting, КОРЕКЦИЯ, after, review=[r.model_dump() for r in review],
                 warnings=check_protocol(after, transcript_of(meeting), glossary=glossary),
                 model=getattr(client, "model", None))
+    meeting.status = "за преглед"
+
+
+def _second_opinion(session: Session, meeting: db.Meeting, client: LlmClient | None) -> None:
+    from sekretar.second_opinion import second_opinion
+
+    transcript = transcript_of(meeting)
+    _expect(session, КОРЕКЦИЯ, len(format_transcript(transcript)), СТЕНОГРАФСКИ)
+    client = client or _load_model(settings.load().proofread_client())
+    parts = _Parts()
+    client.on_progress = parts
+    machine = next((v for v in reversed(meeting.versions) if v.kind != "редакция"), meeting.versions[0])
+    review = second_opinion(client, Протокол.model_validate(machine.data), transcript, meeting.agenda,
+                            glossary_terms(meeting), parts.part)
+    machine.review = [r.model_dump() for r in review]
     meeting.status = "за преглед"
 
 

@@ -113,9 +113,18 @@ def _strip_json_fence(text: str) -> str:
     Работи и когато моделът е добавил текст преди/след оградата.
     """
     match = _JSON_FENCE_RE.search(text)
-    if match:
-        return match.group(1).strip()
-    return text.strip()
+    text = (match.group(1) if match else text).strip()
+    # Gemma понякога преписва схемата преди отговора: „{"$defs": …} {…}“ или „{"$defs": …, …}“.
+    if re.match(r'\{\s*"\$defs"', text):
+        text = re.split(r"\}\s*(?=\{)", text)[-1]
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return text
+        if "$defs" in data and len(data) > 1:
+            del data["$defs"]
+            text = json.dumps(data, ensure_ascii=False)
+    return text
 
 
 class OpenAICompatClient(LlmClient):

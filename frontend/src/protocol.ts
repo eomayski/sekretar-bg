@@ -63,6 +63,20 @@ export function warningPoint(p: Протокол, warning: string): number | nul
   return (p.точки.find(has) ?? numbered ?? p.точки[0])?.номер ?? null
 }
 
+/** Точката, в която е този момент от записа. */
+export function pointAt(p: Протокол, time: string): number | null {
+  const at = parseTime(time)
+  if (at === null) return null
+  let best: { start: number; номер: number } | null = null
+  for (const т of p.точки) {
+    for (const и of т.изказвания) {
+      const start = parseTime(и.час)
+      if (start !== null && start <= at && (!best || start >= best.start)) best = { start, номер: т.номер }
+    }
+  }
+  return best?.номер ?? p.точки[0]?.номер ?? null
+}
+
 export interface DecisionPlace {
   номер: number
   k: number

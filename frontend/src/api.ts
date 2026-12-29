@@ -50,6 +50,8 @@ export interface Точка {
   решения: Решение[]
   /** Отбелязана от модела извън зададения дневен ред; чака преглед. */
   добавена: boolean
+  /** Думите, с които председателят е преминал към добавената точка. */
+  основание?: string | null
 }
 
 export interface Протокол {
@@ -63,12 +65,14 @@ export interface Протокол {
 
 export interface ЗаПреглед {
   id: string
-  вид: 'поправка' | 'отхвърлена' | 'съмнение' | 'липсва'
+  вид: 'поправка' | 'отхвърлена' | 'съмнение' | 'липсва' | 'второ мнение'
   час: string | null
   говорител: string | null
   преди: string
   след: string | null
   причина: string | null
+  /** Отбелязано от секретаря като проверено. */
+  прегледано?: boolean
 }
 
 /** Напредък от работника (sekretar/jobs.py: report_progress). */
@@ -298,6 +302,8 @@ export const api = {
     request<Протокол>(`/meetings/${id}/protocol/restyle`, json('POST', protocol)),
   approve: (id: number, version: number) =>
     request<Version>(`/meetings/${id}/protocol/${version}/approve`, { method: 'POST' }),
+  markReviewed: (id: number, version: number, index: number, done: boolean) =>
+    request<ЗаПреглед>(`/meetings/${id}/protocol/${version}/review/${index}`, json('PUT', { done })),
   redraft: (id: number, proofread: boolean | null) =>
     request<Job>(`/meetings/${id}/draft`, json('POST', { proofread })),
   retry: (jobId: number) => request<Job>(`/jobs/${jobId}/retry`, { method: 'POST' }),

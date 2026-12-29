@@ -8,6 +8,7 @@ const KIND_LABEL: Record<ЗаПреглед['вид'], string> = {
   отхвърлена: 'Отхвърлена поправка',
   съмнение: 'Съмнение на коректора',
   липсва: 'Коректорът не върна текста',
+  'второ мнение': 'Второ мнение',
 }
 
 interface Props {
@@ -17,13 +18,46 @@ interface Props {
   readOnly: boolean
   onSeek: (seconds: number) => void
   setText: (id: string, text: string) => void
+  onReviewed: (index: number, done: boolean) => void
 }
 
-export function ReviewPanel({ protocol, review, warnings, readOnly, onSeek, setText }: Props) {
+export function ReviewPanel({ protocol, review, warnings, readOnly, onSeek, setText, onReviewed }: Props) {
   const listen = warnings.filter((w) => w.includes('преслушайте'))
   const other = warnings.filter((w) => !w.includes('преслушайте'))
+  const items = review.map((item, index) => ({ item, index }))
+  const opinions = items.filter(({ item }) => item.вид === 'второ мнение')
+  const language = items.filter(({ item }) => item.вид !== 'второ мнение')
   return (
     <div className="review">
+      {opinions.length > 0 && (
+        <section className="card">
+          <h2>Второ мнение ({opinions.filter(({ item }) => !item.прегледано).length})</h2>
+          <p className="muted small">
+            Къде вторият модел вижда точките и решенията различно от черновата. Липсата на разлика не значи, че мястото е вярно.
+          </p>
+          {opinions.map(({ item, index }) => {
+            const seconds = item.час ? parseTime(item.час) : null
+            return (
+              <div key={index} className={`review-item ${item.прегледано ? 'поправка' : 'съмнение'}`}>
+                <div className="review-head">
+                  {seconds !== null && (
+                    <button className="time inline" onClick={() => onSeek(seconds)}>[{item.час}]</button>
+                  )}
+                  <span className={item.прегледано ? 'muted' : undefined}>{item.причина}</span>
+                </div>
+                {item.след && <div className="review-texts">„{item.след}“</div>}
+                {item.час && !readOnly && (
+                  <label className="check small">
+                    <input type="checkbox" checked={item.прегледано ?? false} onChange={(e) => onReviewed(index, e.target.checked)} />
+                    проверено
+                  </label>
+                )}
+              </div>
+            )
+          })}
+        </section>
+      )}
+
       <section className="card">
         <h2>Проверки ({other.length})</h2>
         <p className="muted small">Обновяват се при всяко запазване.</p>
@@ -44,10 +78,10 @@ export function ReviewPanel({ protocol, review, warnings, readOnly, onSeek, setT
         )}
       </section>
 
-      <section className="card">
-        <h2>Езикова корекция ({review.length})</h2>
-        {review.length === 0 && <p className="muted">Няма корекция за тази чернова.</p>}
-        {review.map((item, i) => {
+      {protocol.вид !== 'стенографски' && <section className="card">
+        <h2>Езикова корекция ({language.length})</h2>
+        {language.length === 0 && <p className="muted">Няма корекция за тази чернова.</p>}
+        {language.map(({ item, index: i }) => {
           const current = textField(protocol, item.id)
           const seconds = item.час ? parseTime(item.час) : null
           const showsAfter = current === item.след
@@ -82,7 +116,7 @@ export function ReviewPanel({ protocol, review, warnings, readOnly, onSeek, setT
             </div>
           )
         })}
-      </section>
+      </section>}
     </div>
   )
 }
