@@ -14,6 +14,16 @@ uv pip install --python .venv -e ".[api,dev]"
 # bgmasr (ASR) — виж CLAUDE.md, стъпка 2 от pipeline-а
 ```
 
+По избор — втори модел за реч, който проверява чутото (45 MB, без видеокарта). Включва се от „Настройки“.
+Библиотеката му се компилира веднъж в контейнер (за Windows и Linux):
+
+```sh
+docker build --output bgmasr-tiny tools/tinyasr
+hf download monydochev/bgmasr-tiny bgmasr-tiny-v1-int4.tzf --local-dir bgmasr-tiny
+hf download TelegramMessenger/TinyASR models/silero_vad.onnx.gz --local-dir bgmasr-tiny
+python -c "import gzip; open('bgmasr-tiny/silero_vad.onnx', 'wb').write(gzip.open('bgmasr-tiny/models/silero_vad.onnx.gz').read())"
+```
+
 ## Пускане
 
 Всичко наведнъж (API, работник и фронтенд в един прозорец) — двоен клик на
@@ -108,3 +118,6 @@ npm run dev        # http://localhost:5173
 
 Разпознаването на реч използва **bgmasr** (`monydochev/bgmasr`,
 https://huggingface.co/monydochev/bgmasr) — лиценз MIT, © авторите на bgmasr.
+Проверката с втори модел за реч използва **bgmasr-tiny** (`monydochev/bgmasr-tiny`,
+https://huggingface.co/monydochev/bgmasr-tiny) и библиотеката **TinyASR** (https://github.com/dkaraush/tinyasr) —
+лиценз Apache 2.0. Откриването на реч е със **Silero VAD** (https://github.com/snakers4/silero-vad) — лиценз MIT.

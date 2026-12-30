@@ -147,6 +147,20 @@ must be in Bulgarian.
      with 3+ digits, 72 % with two, 18 % with one (small numbers are spoken all the time).
      The warning gives the words around the number and its approximate time, found by aligning the statement
      with the recognized words (2026-12-29; within 10 s for 106 of 109 numbers on ВАдвС).
+   - Second listener (`sekretar/second_listener.py`, 2026-12-30; off by default, settings page): **bgmasr-tiny**
+     (TinyASR fine-tuned for Bulgarian by the author of bgmasr; `bgmasr-tiny/`, 45 MB, not in git) hears the recording again
+     before the first draft, on the CPU in a child process, ~2.5–3 min per hour. The library has no Windows release: it is
+     built once in Docker (`tools/tinyasr/Dockerfile`, pinned commit) and called through ctypes.
+     Its words are in `Transcript.second` (own column; never in the player or an export) and only feed two checks:
+     unsure words it heard the same are not listed, and a number of 3+ digits it heard slightly differently (same length,
+     one digit or a swap) is shown with both readings. It writes numbers as digits, often in pieces („10 87“, „2 1 2 5“):
+     `checks._written_numbers` joins them. A failure is a warning, the draft continues.
+     Compared as a replacement on 4 × 15 min of ВАдвС against the official protocol (words covered / numbers of 25):
+     bgmasr with KenLM 77 % / 18, bgmasr-tiny 77 % / 16, Stenograf 75 % / 15, the original TinyASR 73 % / 16. bgmasr stays: it
+     separates the speakers and gives a confidence per word. bgmasr-tiny hears 1087 right in both places where KenLM made
+     10087 possible. Stenograf was tried first as the listener: its confirmations are more reliable (35 % of confirmed unsure
+     words are missing from the protocol vs 46 %), but it drops parts of long numbers and needs 1.7 GB.
+     No new number warnings on the two stored drafts; 84 of 216 unsure words in the excerpts are confirmed.
    - KenLM invents number words from fragments („десет хи осемдесет и седем“ became
      10087 instead of 1087). `spoken.mark_unsure` prepares the draft input: if the same
      words are said elsewhere without the invented one, it is dropped; otherwise the number

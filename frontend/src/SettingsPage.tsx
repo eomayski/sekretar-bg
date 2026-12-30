@@ -57,9 +57,9 @@ export function SettingsPage() {
     setSaving(true)
     setError(null)
     try {
-      const { base_url, draft_model, proofread_model, proofread, asr_device, backup_dir } = form
+      const { base_url, draft_model, proofread_model, proofread, asr_device, second_listener, backup_dir } = form
       const result = await api.saveSettings({
-        base_url, draft_model, proofread_model, proofread, asr_device, backup_dir: backup_dir ?? '',
+        base_url, draft_model, proofread_model, proofread, asr_device, second_listener, backup_dir: backup_dir ?? '',
         api_key: key || (removeKey ? '' : null),
       })
       setSaved(result)
@@ -158,6 +158,15 @@ export function SettingsPage() {
               {ASR_DEVICES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select>
           </label>
+          <label className="check">
+            <input type="checkbox" checked={form.second_listener}
+              onChange={(e) => change({ second_listener: e.target.checked })} />
+            Проверка на чутото с втори модел за реч (bgmasr-tiny)
+          </label>
+          <span className="hint small">
+            Преди черновата записът се чува още веднъж — 2–3 минути за час запис, без видеокартата. Числата, чути
+            различно, се показват за проверка, а несигурните думи, които и той е чул така, не се показват.
+          </span>
         </section>
 
         <section className="card form">

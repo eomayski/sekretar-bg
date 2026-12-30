@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import time
@@ -26,13 +27,15 @@ from pathlib import Path
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session, sessionmaker
 
-from sekretar import db, settings
+from sekretar import db, second_listener, settings
 from sekretar.checks import check_protocol
 from sekretar.glossary import Речник, apply_glossary, parse_glossary, with_names
 from sekretar.llm import LlmClient, OpenAICompatClient
 from sekretar.llm.server import free_gpu, load_for
 from sekretar.schema import РЕЗЮМЕ, СТЕНОГРАФСКИ, Протокол
-from sekretar.transcript import Transcript, format_transcript
+from sekretar.transcript import Transcript, Word, format_transcript
+
+log = logging.getLogger(__name__)
 
 Handler = Callable[[Session, db.Meeting], None]
 
@@ -256,7 +259,9 @@ def latest(meeting: db.Meeting) -> db.ProtocolVersion | None:
 def transcript_of(meeting: db.Meeting) -> Transcript:
     if meeting.transcript is None:
         raise ValueError("Заседанието още няма транскрипт.")
-    return Transcript.model_validate(meeting.transcript.data)
+    transcript = Transcript.model_validate(meeting.transcript.data)
+    transcript.second = [Word.model_validate(w) for w in meeting.transcript.second or []]
+    return transcript
 
 
 def glossary_of(organization: db.Organization) -> Речник:
@@ -327,6 +332,25 @@ def _load_model(client: LlmClient) -> LlmClient:
     return client
 
 
+def _listen_again(session: Session, meeting: db.Meeting) -> list[str]:
+    """Вторият модел за реч чува записа веднъж за транскрипт. Проблем с него не спира черновата."""
+    if meeting.transcript is None or meeting.transcript.second is not None:
+        return []
+
+    def percent(done: int) -> None:
+        report_progress({"етап": f"сравнява с втори модел за реч ({done} %)"})
+
+    percent(0)
+    try:
+        words = second_listener.listen(meeting.recording_path, percent)
+    except Exception as exc:  # noqa: BLE001 — показва се на секретаря
+        log.warning("Вторият модел за реч не успя: %s", exc)
+        return [f"Чутото не е сравнено с втория модел за реч: {str(exc)[-200:]}."]
+    meeting.transcript.second = words
+    session.commit()  # иначе заключената база спира напредъка, а чутото се губи при грешка в черновата
+    return []
+
+
 def draft_meeting(
     session: Session,
     meeting: db.Meeting,
@@ -341,11 +365,12 @@ def draft_meeting(
     from sekretar.draft import draft_protocol
     from sekretar.verbatim import draft_verbatim
 
+    common = settings.load()
+    unheard = _listen_again(session, meeting) if common.second_listener else []
     transcript = transcript_of(meeting)
     glossary = glossary_terms(meeting)
     вид = protocol_kind(meeting.organization)
     _expect(session, ЧЕРНОВА, len(format_transcript(transcript)), вид)
-    common = settings.load()
     client = client or _load_model(common.draft_client())
     parts = _Parts()
     client.on_progress = parts
@@ -358,7 +383,7 @@ def draft_meeting(
     else:
         протокол = draft_protocol(*args, **inputs)
     add_version(session, meeting, ЧЕРНОВА, протокол,
-                warnings=warnings + check_protocol(протокол, transcript, glossary=glossary),
+                warnings=unheard + warnings + check_protocol(протокол, transcript, glossary=glossary),
                 model=getattr(client, "model", None))
     if with_proofread is None:
         with_proofread = (meeting.options or {}).get("proofread", common.proofread)

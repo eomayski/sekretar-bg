@@ -240,6 +240,7 @@ data/
 
 # Local model weights / caches (bgmasr, EmbeddingGemma, KenLM, GGUF)
 bgmasr/
+/bgmasr-tiny/
 lm/
 models/
 *.safetensors

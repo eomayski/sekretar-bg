@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -59,6 +60,15 @@ def _source_rate(ffmpeg: str, path: Path) -> int:
                 if part.endswith(" Hz"):
                     return int(part.removesuffix(" Hz"))
     raise ValueError(f"Във файла няма аудио поток: {path}")
+
+
+def duration_of(path: str | Path) -> float:
+    """Дължината на записа в секунди."""
+    proc = subprocess.run([find_ffmpeg(), "-nostdin", "-i", str(path)], capture_output=True)
+    found = re.search(r"Duration: (\d+):(\d+):([\d.]+)", proc.stderr.decode(errors="replace"))
+    if not found:
+        raise ValueError(f"Не може да се прочете дължината на {path}")
+    return int(found[1]) * 3600 + int(found[2]) * 60 + float(found[3])
 
 
 def load_audio(

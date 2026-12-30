@@ -97,6 +97,8 @@ class Transcript(Base):
     data: Mapped[dict[str, Any]] = mapped_column()
     # По едно разпознаване на изказване: клъстер, име или None, прилика, разлика.
     identification: Mapped[list[Any]] = mapped_column(default=list)
+    # Думите, чути от втория модел за реч (second_listener); None — не е пускан.
+    second: Mapped[list[Any] | None] = mapped_column(default=None)
     # Изходът на ASR преди първата ръчна поправка (за оценка на разпознаването).
     original: Mapped[dict[str, Any] | None] = mapped_column(default=None)
     edited_at: Mapped[datetime | None] = mapped_column(default=None)

@@ -14,7 +14,7 @@ from sekretar.proofread import same_word
 from sekretar.schema import СТЕНОГРАФСКИ, Гласуване, Протокол, Точка
 from sekretar.spoken import Spoken, is_number_word, spoken_numbers
 from sekretar.style import SPOKEN, restyle
-from sekretar.transcript import Transcript, format_timestamp, parse_timestamp
+from sekretar.transcript import Transcript, Word, format_timestamp, parse_timestamp
 
 # Дума на латиница от поне три букви — признак за отклонение към друг език
 # („работната groupe“). Термините от речника (UIA и т.н.) са разрешени.
@@ -148,6 +148,14 @@ def check_votes(протокол: Протокол) -> list[str]:
     return warnings
 
 
+# Двата модела слагат началото на думата малко различно.
+_SAME_MOMENT_S = 2.0
+
+
+def _tokens(word: str) -> list[str]:
+    return [SPOKEN.get(t, t) for t in re.findall(r"\w+", word.lower().replace("ѝ", "и"))]
+
+
 def check_audio(
     протокол: Протокол,
     transcript: Transcript,
@@ -163,8 +171,19 @@ def check_audio(
     (главна буква преди и след смяната, не в началото на изречение) — KenLM
     понякога сменя едно име с друго („Мичев“ → „Минчев“). Смени към име от
     речника и към обикновени думи („Коги“ → „Колеги“) не се показват.
-    Всяка дума е с точния си час, за да се пусне записът оттам.
+    Всяка дума е с точния си час, за да се пусне записът оттам. Думите, които и
+    вторият модел за реч е чул така (``transcript.second``), не се показват: на
+    ВАдвС 83 % от непотвърдените липсват в официалния протокол, от потвърдените — 35 %.
     """
+    again: dict[str, list[float]] = {}
+    for w in transcript.second:
+        for t in _tokens(w.word):
+            again.setdefault(t, []).append(w.start)
+
+    def confirmed(w: Word) -> bool:
+        tokens = _tokens(w.word)
+        return bool(tokens) and all(any(abs(at - w.start) <= _SAME_MOMENT_S for at in again.get(t, ())) for t in tokens)
+
     known = {w for term in glossary or [] for w in term.split()}
     # Думи, които се срещат и с малка буква, са обикновени думи, не имена.
     common = {w.word.strip(".,?!").lower() for w in transcript.words if w.word[:1].islower()}
@@ -180,12 +199,13 @@ def check_audio(
             words = [w for w in transcript.words if start <= w.start < end]
             if not words:
                 continue
-            unsure = [w for w in words if w.conf is not None and w.conf < min_conf]
+            unsure = [w for w in words if w.conf is not None and w.conf < min_conf and not confirmed(w)]
             fixed = [
                 w for w in words
                 if w.orig and w.orig[:1].isupper() and w.orig.strip(".,?!") != w.word.strip(".,?!")
                 and w.word.strip(".,?!") not in known
                 and w.word.strip(".,?!").lower() not in common
+                and not confirmed(w)
             ]
             reasons: list[str] = []
             if unsure and len(unsure) / len(words) >= max_share:
@@ -262,6 +282,43 @@ def _close(a: str, b: str) -> bool:
     return any(long[:i] + long[i + 1 :] == short for i in range(len(long)))
 
 
+def _written_numbers(words: list[Word]) -> list[Spoken]:
+    """Числата, които вторият модел пише с цифри, понякога на части („10 87“, „21-25“, „12 651“)."""
+    runs: list[list[Word]] = []
+    before: Word | None = None  # предишната дума, ако е само от цифри
+    for word in words:
+        digits = re.search(r"\d", word.word)
+        if digits and before and word.start - before.end <= 1:
+            runs[-1].append(word)
+        elif digits:
+            runs.append([word])
+        before = word if digits and not re.search(r"[^\W\d]", word.word) else None
+    result = []
+    for run in runs:
+        groups = [g for w in run for g in re.findall(r"\d+", w.word)]
+        readings = {"".join(groups[i:j]).lstrip("0") for i in range(len(groups)) for j in range(i + 1, min(i + 5, len(groups)) + 1)}
+        result.append(Spoken(run[0].start, " ".join(w.word for w in run).strip(".,;"), readings))
+    return result
+
+
+def _heard_otherwise(number: str, places: list[Spoken], first: list[Spoken], second: list[Spoken]) -> tuple[Spoken, str] | None:
+    """Къде и как вторият модел за реч е чул друго число; None, ако го потвърждава или не е чул число там."""
+    differs = None
+    for place in places:
+        # Дълго число се казва няколко секунди и вторият модел може да го е разделил.
+        until = place.start + _SAME_MOMENT_S + 0.4 * len(place.text.split())
+        near = [s for s in second if place.start - _SAME_MOMENT_S <= s.start <= until]
+        if any(number in s.readings for s in near):
+            return None
+        # Съседно число, което и двата модела са чули, не е друг прочит.
+        beside = set().union(*(s.readings for s in first if s is not place and abs(s.start - place.start) <= 10))
+        # По-късо число е изпусната част („седем шест“ за 766), а не друг прочит.
+        other = [s for s in near if any(len(r) == len(number) and _close(r, number) for r in s.readings - beside)]
+        if other and differs is None:
+            differs = place, " … ".join(s.text for s in other)
+    return differs
+
+
 def check_numbers(
     протокол: Протокол, transcript: Transcript, glossary: list[str] | None = None
 ) -> list[str]:
@@ -275,14 +332,19 @@ def check_numbers(
     714 или 7114) или несигурно, се отбелязва веднъж за точката — сверява се с преписката.
     Гласуванията се проверяват от :func:`check_votes`.
 
+    Число с поне три цифри, което вторият модел за реч (``transcript.second``) е чул
+    другояче, се показва с двата прочита.
+
     Предупреждението сочи мястото с думите около числото и приблизителния му час.
     """
     spoken = spoken_numbers(transcript.words)
     if not spoken:
         return []
+    second = spoken_numbers(transcript.second) + _written_numbers(transcript.second)
     known = {n for text in [протокол.дата, *(glossary or []), *(т.заглавие for т in протокол.точки)] for n in _numbers(text)}
     starts = sorted({s for т in протокол.точки for i in т.изказвания if (s := parse_timestamp(i.час)) is not None})
     warnings: list[str] = []
+    disputed: set[str] = set()  # по едно предупреждение за число в точка
 
     def unclear(точка: Точка, heard: list[Spoken]) -> None:
         texts = [r.текст for r in точка.решения] + [i.резюме for i in точка.изказвания] + [точка.обсъждане]
@@ -306,6 +368,15 @@ def check_numbers(
         for number in _numbers(text or ""):
             year = number[2:].lstrip("0") if re.fullmatch(r"20\d\d", number) else None
             if number in known or number in readings or (year and year in readings):
+                places = [s for s in heard if number in s.readings]
+                if len(number) < 3 or year or number in known or number in disputed or not places:
+                    continue
+                if other := _heard_otherwise(number, places, spoken, second):
+                    disputed.add(number)
+                    place, text_ = other
+                    quote = _quotes(text or "", number)[0][1]
+                    warnings.append(f"{where}: числото „{number}“, около [{format_timestamp(place.start)}] {quote}, "
+                                    f"вторият модел за реч го чува като „{text_}“. Преслушайте го.")
                 continue
             quotes = _quotes(text or "", number)[:3]
             times = [parse_timestamp(час)] * len(quotes) if час else []
@@ -325,6 +396,7 @@ def check_numbers(
             warnings.append(message + ".")
 
     for точка in протокол.точки:
+        disputed.clear()
         spans: list[tuple[float, float]] = []
         for изказване in точка.изказвания:
             start = parse_timestamp(изказване.час)

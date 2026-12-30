@@ -106,6 +106,7 @@ class SettingsIn(BaseModel):
     asr_device: settings.AsrDevice
     # None — без промяна, празен — маха запазения ключ.
     api_key: str | None = None
+    second_listener: bool | None = None
     # None — без промяна, празна — без втора папка.
     backup_dir: str | None = None
 
@@ -120,6 +121,7 @@ class SettingsOut(BaseModel):
     asr_device: settings.AsrDevice
     key_source: str | None
     backend: str
+    second_listener: bool
     backup_dir: str | None = None
 
 

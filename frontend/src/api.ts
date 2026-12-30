@@ -131,6 +131,8 @@ export interface Settings {
   proofread_model: string
   proofread: boolean
   asr_device: AsrDevice
+  /** Втори модел за реч проверява чутото (sekretar/second_listener.py). */
+  second_listener: boolean
   key_source: string | null
   backend: string
   /** Втора папка за резервните копия. */

@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ValidationError
 
 from sekretar.llm import WITH_THINKING, LlmClient, OpenAICompatClient, client_from_env
+from sekretar.second_listener import available, model_dir
 
 BASE_URL_DEFAULT = "http://127.0.0.1:8888/v1"
 DRAFT_MODEL_DEFAULT = "unsloth/Qwen4-35B-A3B-GGUF"
@@ -37,6 +38,8 @@ class Stored(BaseModel):
     proofread_model: str | None = None
     proofread: bool | None = None
     asr_device: AsrDevice | None = None
+    # Втори модел за реч проверява чутото (second_listener).
+    second_listener: bool | None = None
     # Втора папка за резервните копия (външен диск).
     backup_dir: str | None = None
 
@@ -52,6 +55,7 @@ class Settings(BaseModel):
     proofread: bool
     asr_device: AsrDevice
     backend: str
+    second_listener: bool = False
     backup_dir: str | None = None
 
     def draft_client(self) -> LlmClient:
@@ -141,15 +145,16 @@ def load() -> Settings:
         proofread=bool(env_model) if stored.proofread is None else stored.proofread,
         asr_device=stored.asr_device or (env_device if env_device in get_args(AsrDevice) else "auto"),
         backend=os.environ.get("SEKRETAR_LLM_BACKEND", "openai").lower(),
+        second_listener=bool(stored.second_listener),
         backup_dir=stored.backup_dir,
     )
 
 
 def save(
     *, base_url: str, draft_model: str, proofread_model: str, proofread: bool, asr_device: AsrDevice,
-    api_key: str | None = None, backup_dir: str | None = None,
+    api_key: str | None = None, backup_dir: str | None = None, second_listener: bool | None = None,
 ) -> Settings:
-    """Записва настройките. ``api_key`` и ``backup_dir``: None — без промяна, празно — маха запазеното."""
+    """Записва настройките. None — без промяна; празен ``api_key`` или ``backup_dir`` маха запазеното."""
     base_url = normalize_url(base_url)
     draft_model, proofread_model = draft_model.strip(), proofread_model.strip()
     if not draft_model or not proofread_model:
@@ -160,11 +165,14 @@ def save(
             raise ValueError("Ключът съдържа недопустими знаци (кирилица или интервал).")
     elif base_url == load().base_url:
         api_key = _read().api_key
+    listened = _read().second_listener
+    if second_listener and not listened and not available():
+        raise ValueError(f"Моделът bgmasr-tiny го няма в папка „{model_dir()}“ — вижте README как се изтегля.")
     before = _read().backup_dir
     chosen = before if backup_dir is None else backup_dir.strip().strip('"') or None
     if chosen and chosen != before:
         chosen = _new_backup_dir(chosen)
     _write(Stored(base_url=base_url, api_key=api_key or None, draft_model=draft_model,
                   proofread_model=proofread_model, proofread=proofread, asr_device=asr_device,
-                  backup_dir=chosen))
+                  second_listener=listened if second_listener is None else second_listener, backup_dir=chosen))
     return load()

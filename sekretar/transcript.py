@@ -65,6 +65,8 @@ class Transcript(BaseModel):
     text: str = ""
     words: list[Word] = Field(default_factory=list)
     turns: list[Turn]
+    # Чутото от втория модел за реч (second_listener) — само за проверките, не е част от транскрипта.
+    second: list[Word] = Field(default_factory=list, exclude=True)
 
 
 def load_transcript(path: str | Path) -> Transcript:
