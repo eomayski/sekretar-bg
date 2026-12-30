@@ -20,6 +20,11 @@ from pydantic import BaseModel, ValidationError
 
 T = TypeVar("T", bound=BaseModel)
 
+# Черновите искат мислене изрично: изборът в Unsloth не стига до заявките при енджин
+# Strata и черновата минава без мислене, без никакво предупреждение (мерено 2026-12-30).
+# Това е общата форма; след зареждането ``server.load_for`` я нагажда към модела.
+WITH_THINKING: dict[str, object] = {"chat_template_kwargs": {"enable_thinking": True}}
+
 _JSON_FENCE_RE = re.compile(r"```(?:json)?[ \t]*\n?(.*?)```", re.DOTALL)
 
 _JSON_SYSTEM_INSTRUCTION = (
@@ -318,6 +323,7 @@ def client_from_env() -> LlmClient:
             api_key=os.environ.get("SEKRETAR_LLM_API_KEY"),
             # С мислене локалният модел пише ~30 000 токена за чернова (~20 мин).
             timeout=float(os.environ.get("SEKRETAR_LLM_TIMEOUT", "3600")),
+            extra_body=WITH_THINKING,
         )
 
     if backend == "anthropic":

@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ValidationError
 
-from sekretar.llm import LlmClient, OpenAICompatClient, client_from_env
+from sekretar.llm import WITH_THINKING, LlmClient, OpenAICompatClient, client_from_env
 
 BASE_URL_DEFAULT = "http://127.0.0.1:8888/v1"
 DRAFT_MODEL_DEFAULT = "unsloth/Qwen4-35B-A3B-GGUF"
@@ -57,7 +57,7 @@ class Settings(BaseModel):
     def draft_client(self) -> LlmClient:
         if self.backend != "openai":  # API модел за разработка — настройва се само от средата
             return client_from_env()
-        return self._client(self.draft_model)
+        return self._client(self.draft_model, extra_body=WITH_THINKING)
 
     def proofread_client(self) -> LlmClient:
         return self._client(self.proofread_model, temperature=None)

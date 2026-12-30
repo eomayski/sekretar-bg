@@ -7,7 +7,7 @@ import pytest
 
 from sekretar import jobs, settings
 from sekretar.llm import LlmError, OpenAICompatClient
-from sekretar.llm.server import ModelServer
+from sekretar.llm.server import ModelServer, load_for
 
 
 class _Unsloth:
@@ -141,3 +141,37 @@ def test_черновата_и_корекцията_зареждат_своя_м
     jobs._load_model(OpenAICompatClient("http://x/v1", "qwen"))
     jobs._load_model(settings.load().proofread_client())
     assert loaded == ["qwen", "gemma"]
+
+
+МИСЛИ = {"chat_template_kwargs": {"enable_thinking": True}}
+
+
+@pytest.mark.parametrize(("capabilities", "expected"), [
+    ({"reasoning": True, "reasoning_effort_levels": ["low", "high"]}, {**МИСЛИ, "reasoning_effort": "high"}),
+    ({"reasoning": True, "reasoning_effort_levels": ["low"]}, МИСЛИ),
+    ({"reasoning": True}, МИСЛИ),
+    ({"reasoning": False}, {}),
+    ({"tools": True}, МИСЛИ),
+    (None, МИСЛИ),
+])
+def test_мисленето_се_иска_според_модела(monkeypatch, capabilities, expected) -> None:
+    def server(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"data": [
+            {"id": "друг", "loaded": False, "capabilities": {"reasoning": False}},
+            {"id": "qwen", "loaded": True, "context_length": 65536, "capabilities": capabilities},
+        ]})
+
+    monkeypatch.setattr("sekretar.llm.server.ModelServer", lambda *a: ModelServer(
+        "http://x/v1", http_client=httpx.Client(transport=httpx.MockTransport(server))))
+    client = OpenAICompatClient("http://x/v1", "qwen", extra_body=МИСЛИ)
+    load_for(client)
+    assert client.extra_body == expected
+    proofreader = OpenAICompatClient("http://x/v1", "qwen")  # не иска мислене — не се променя
+    load_for(proofreader)
+    assert proofreader.extra_body == {}
+
+
+def test_след_смяна_на_модела_се_връща_какво_умее() -> None:
+    unsloth = _Unsloth(loaded="gemma")
+    assert unsloth.server().ensure("qwen") is None  # заглушката не съобщава възможности
+    assert unsloth.loaded == "qwen"

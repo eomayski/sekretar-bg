@@ -125,6 +125,11 @@ must be in Bulgarian.
      tokens (~24k of them thinking) vs 222–408 s and ~7k tokens without. Without
      thinking quality was unstable: point 2 attribution 0.69 vs 0.90, one run with 0
      of 1 decisions, one run with whole statements written in English (40 Latin words).
+     The app asks for it in every draft request (`WITH_THINKING`, 2026-12-30): with the Strata engine
+     the choice in Unsloth does not reach API requests and drafts silently ran without thinking.
+     After loading, `server.thinking_for` fits the request to the model's `capabilities` from `/v1/models`:
+     nothing if it cannot think, effort „high“ only if the model lists it, the general form if the server does not say.
+     Verbatim editing still turns it off; Gemma's requests are unchanged.
      LLM timeout is therefore 3600 s (`SEKRETAR_LLM_TIMEOUT`). NemoChonk-Nano-95B-A7B
      (IQ2_XXS) wrote the best Bulgarian but was 5× slower (3447 s) with completeness
      0.79 / attribution 0.69 on point 2 — rejected.

@@ -189,7 +189,8 @@ def _without_thinking(client: LlmClient) -> Iterator[None]:
     if extra is None:
         yield
         return
-    client.extra_body = {**extra, "chat_template_kwargs": {"enable_thinking": False}}
+    rest = {k: v for k, v in extra.items() if k != "reasoning_effort"}
+    client.extra_body = {**rest, "chat_template_kwargs": {"enable_thinking": False}}
     try:
         yield
     finally:

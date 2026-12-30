@@ -108,3 +108,16 @@ def test_изборът_при_качване_се_пази(env) -> None:
                            "proofread": "false", "asr_device": "cpu"},
         files={"recording": ("з.mp4", b"x", "video/mp4")})
     assert response.json()["options"] == {"proofread": False, "asr_device": "cpu"}
+
+
+def test_черновата_иска_мислене_а_редакцията_го_изключва() -> None:
+    from sekretar.verbatim import _without_thinking
+
+    current = settings.load()
+    client = current.draft_client()
+    assert client.extra_body == {"chat_template_kwargs": {"enable_thinking": True}}
+    asked = client.extra_body = {**client.extra_body, "reasoning_effort": "high"}  # както след load_for
+    with _without_thinking(client):
+        assert client.extra_body == {"chat_template_kwargs": {"enable_thinking": False}}
+    assert client.extra_body == asked
+    assert current.proofread_client().extra_body == {}

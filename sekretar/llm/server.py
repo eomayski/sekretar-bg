@@ -15,7 +15,7 @@ from typing import Any
 
 import httpx
 
-from sekretar.llm.client import LlmError, OpenAICompatClient
+from sekretar.llm.client import WITH_THINKING, LlmError, OpenAICompatClient
 
 # Черновата на части е сметната за този контекст (CLAUDE.md).
 CONTEXT_DEFAULT = 65_536
@@ -69,14 +69,18 @@ class ModelServer:
             raise LlmError(f"Сървърът за модели върна {response.status_code} на „{action}“: {text}")
         return text
 
-    def ensure(self, model: str, context: int = CONTEXT_DEFAULT) -> None:
-        """Зарежда ``model`` с поне ``context`` токена, ако вече не е зареден така."""
+    def ensure(self, model: str, context: int = CONTEXT_DEFAULT) -> dict[str, Any] | None:
+        """Зарежда ``model`` с поне ``context`` токена, ако вече не е зареден така.
+
+        Връща какво умее моделът (``capabilities``); None, ако сървърът не казва."""
         try:
             models = self._models()
         except httpx.ConnectError as exc:
             raise LlmError(f"Няма връзка със сървъра за модели на {self.base_url} — пуснат ли е?") from exc
-        if models is None or _is_ready(models, model, context):
-            return
+        if models is None:
+            return None
+        if _is_ready(models, model, context):
+            return _capabilities(models, model)
         entry = next((m for m in models if m["id"] == model), None)
         if entry is None:  # /load би започнал да тегли десетки GB
             raise LlmError(f"Моделът {model} не е изтеглен в Unsloth.")
@@ -84,8 +88,10 @@ class ModelServer:
         answer = self._post("load", {
             "model_path": model, "gguf_variant": entry.get("quant"), "max_seq_length": context,
         })
-        if not _is_ready(self._models() or [], model, context):
+        models = self._models() or []
+        if not _is_ready(models, model, context):
             raise LlmError(f"Моделът {model} не се зареди с контекст {context}: {answer}")
+        return _capabilities(models, model)
 
     def free(self) -> None:
         """Освобождава видеокартата. Спрян сървър не я заема — не е грешка."""
@@ -114,11 +120,32 @@ def _is_ready(models: list[dict[str, Any]], model: str, context: int) -> bool:
     )
 
 
+def _capabilities(models: list[dict[str, Any]], model: str) -> dict[str, Any] | None:
+    return next((m.get("capabilities") for m in models if m["id"] == model), None)
+
+
+def thinking_for(capabilities: dict[str, Any] | None) -> dict[str, object]:
+    """Как да се поиска мислене от модела: нищо, ако не мисли; степен — само ако я поддържа.
+
+    Когато сървърът не казва какво умее моделът, остава общата форма — шаблон, който не
+    познава ``enable_thinking``, я пренебрегва, а непозната степен може да се откаже."""
+    if not capabilities or "reasoning" not in capabilities:
+        return dict(WITH_THINKING)
+    if not capabilities["reasoning"]:
+        return {}
+    levels = capabilities.get("reasoning_effort_levels") or []
+    return {**WITH_THINKING, **({"reasoning_effort": "high"} if "high" in levels else {})}
+
+
 def load_for(client: OpenAICompatClient) -> None:
-    """Зарежда модела на клиента (контекст — ``SEKRETAR_LLM_CONTEXT``)."""
+    """Зарежда модела на клиента (контекст — ``SEKRETAR_LLM_CONTEXT``).
+
+    Ако клиентът иска мислене, заявката му се нагажда към това, което моделът поддържа."""
     server = ModelServer(client.base_url, client.api_key)
     try:
-        server.ensure(client.model, int(os.environ.get("SEKRETAR_LLM_CONTEXT", CONTEXT_DEFAULT)))
+        capabilities = server.ensure(client.model, int(os.environ.get("SEKRETAR_LLM_CONTEXT", CONTEXT_DEFAULT)))
+        if client.extra_body == WITH_THINKING:
+            client.extra_body = thinking_for(capabilities)
     finally:
         server.close()
 
