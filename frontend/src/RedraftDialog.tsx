@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { api, type Meeting } from './api'
+import { api, type Meeting, type Settings } from './api'
+import { ExternalChoice } from './ExternalChoice'
 
 /** Потвърждение за нова чернова с избор дали след нея да има проверка с втори модел. */
 export function RedraftDialog({ meeting, onClose, onStarted }: {
@@ -10,12 +11,18 @@ export function RedraftDialog({ meeting, onClose, onStarted }: {
   const dialog = useRef<HTMLDialogElement>(null)
   // null — още не е известно; тогава важат общите настройки.
   const [proofread, setProofread] = useState<boolean | null>(meeting.options?.proofread ?? null)
+  const [settings, setSettings] = useState<Settings | null>(null)
+  const [externalDraft, setExternalDraft] = useState(meeting.options?.external_draft ?? false)
+  const [externalCheck, setExternalCheck] = useState(meeting.options?.external_check ?? false)
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     dialog.current?.showModal()
-    api.settings().then((s) => setProofread((current) => current ?? s.proofread), () => undefined)
+    api.settings().then((s) => {
+      setSettings(s)
+      setProofread((current) => current ?? s.proofread)
+    }, (e: Error) => setError(e.message))
   }, [])
 
   const summary = meeting.protocol_kind !== 'стенографски'
@@ -23,7 +30,10 @@ export function RedraftDialog({ meeting, onClose, onStarted }: {
   const start = async () => {
     setSending(true)
     try {
-      await api.redraft(meeting.id, proofread)
+      const ready = settings?.external_ready ?? false
+      await api.redraft(meeting.id, {
+        proofread, external_draft: ready && externalDraft, external_check: ready && externalCheck && (proofread ?? false),
+      })
       onStarted()
     } catch (e) {
       setError((e as Error).message)
@@ -48,10 +58,14 @@ export function RedraftDialog({ meeting, onClose, onStarted }: {
           : 'Определя точките и решенията независимо и отбелязва къде се различават от черновата. Текстът не се променя.'}{' '}
         При дълги заседания е бавна и може да не успее; черновата остава.
       </p>
+      <ExternalChoice settings={settings} options={[
+        { label: 'Чернова', checked: externalDraft, onChange: setExternalDraft },
+        ...(proofread ? [{ label: 'Проверка', checked: externalCheck, onChange: setExternalCheck }] : []),
+      ]} />
       {error && <p className="error">{error}</p>}
       <div className="dialog-actions">
         <button onClick={() => dialog.current?.close()}>Отказ</button>
-        <button className="primary" onClick={start} disabled={sending}>Състави</button>
+        <button className="primary" onClick={start} disabled={sending || !settings}>Състави</button>
       </div>
     </dialog>
   )

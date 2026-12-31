@@ -305,3 +305,5 @@ ul.members { columns: 3 14rem; margin: 0; padding: 0; list-style: none; }
 .named ul { list-style: none; padding: 0; columns: 2; }
 .named li { display: flex; justify-content: space-between; gap: 0.5rem; padding: 0.1rem 0; break-inside: avoid; }
 .named select { width: auto; }
+.external-choice { display: grid; gap: 0.4rem; margin: 0.6rem 0; }
+.external-warning { margin: 0; padding: 0.5rem 0.7rem; border-left: 3px solid #b45309; background: rgb(180 83 9 / 0.1); }

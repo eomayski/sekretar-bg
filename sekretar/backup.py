@@ -211,7 +211,7 @@ def make_local() -> Path | None:
         except sqlite3.DatabaseError as exc:
             raise BackupError(f"Базата не може да се прочете: {exc}. Старите копия са запазени.") from exc
         _check_db(snapshot)
-        stored = settings._read().model_dump(exclude_none=True, exclude={"api_key"})
+        stored = settings._read().model_dump(exclude_none=True, exclude=settings.KEYS)
         made = Path(tmp) / "copy.zip"
         with zipfile.ZipFile(made, "w", zipfile.ZIP_DEFLATED) as z:
             z.write(snapshot, _DB)
@@ -352,6 +352,9 @@ def _put_files(stored: settings.Stored | None, prints: dict[str, bytes]) -> None
         now = settings.Stored()
     if now.api_key and now.base_url == stored.base_url:
         stored.api_key = now.api_key
+    for service, mine in now.external.items():
+        if mine.key and (theirs := stored.external.setdefault(service, mine.model_copy())).url == mine.url:
+            theirs.key = mine.key
     stored.backup_dir = now.backup_dir or stored.backup_dir
     settings._write(stored)
 
@@ -534,7 +537,7 @@ def restore(archive: Path) -> tuple[Path, list[str]]:
             if voices.is_dir():
                 shutil.copytree(voices, saved / "voiceprints")
             try:
-                current = settings._read().model_dump_json(exclude_none=True, exclude={"api_key"})
+                current = settings._read().model_dump_json(exclude_none=True, exclude=settings.KEYS)
                 (saved / _SETTINGS).write_text(current, encoding="utf-8")
             except ValueError:
                 pass  # повреден файл с настройки; в него може да е ключът

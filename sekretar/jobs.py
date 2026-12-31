@@ -110,14 +110,21 @@ class _Parts:
         report_progress({"част": номер, "части": брой})
 
 
-def _expect(session: Session, kind: str, chars: int, вид: str = РЕЗЮМЕ) -> None:
-    """Очакваните токени по последната завършена задача от същия вид (и вид протокол)."""
+def _expect(session: Session, kind: str, chars: int, вид: str = РЕЗЮМЕ, външен: bool = False) -> None:
+    """Очакваните токени по последната завършена задача от същия вид (и вид протокол).
+
+    За външен модел няма очаквани: колко мисли, не се вижда."""
+    if външен:
+        report_progress({"вид": вид, "знаци": chars, "очаквани": None, "външен": True})
+        return
     done = session.scalars(
         select(db.Job).where(db.Job.kind == kind, db.Job.status == "готова", db.Job.progress.is_not(None))
         .order_by(db.Job.id.desc())
     )
     ratio = _TOKENS_PER_CHAR.get((kind, вид))
     for job in done:
+        if job.progress.get("външен"):
+            continue
         if job.progress.get("вид", РЕЗЮМЕ) == вид and job.progress.get("токени") and job.progress.get("знаци"):
             ratio = job.progress["токени"] / job.progress["знаци"]
             break
@@ -334,6 +341,29 @@ def _load_model(client: LlmClient) -> LlmClient:
     return client
 
 
+def is_external(meeting: db.Meeting, role: str) -> bool:
+    """Дали за заседанието е избран външен модел: ``role`` е „draft“ или „check“."""
+    return bool((meeting.options or {}).get(f"external_{role}"))
+
+
+def _model_for(meeting: db.Meeting, role: str) -> LlmClient:
+    """Клиентът за черновата или за проверката — локален, освен ако е избран външен."""
+    common = settings.load()
+    if is_external(meeting, role):
+        # Потвърдено е изпращане към точно тази услуга — смяната в настройките не важи за него.
+        if (meeting.options or {}).get("external_to") != common.external_url:
+            raise ValueError("Външната услуга в „Настройки“ е сменена след избора за това заседание — изберете отново.")
+        client = common.external_client()
+        report_progress({"етап": f"изпраща към външния модел {client.model}"})
+        return client
+    return _load_model(common.draft_client() if role == "draft" else common.proofread_client())
+
+
+def _model_name(client: LlmClient) -> str | None:
+    name = getattr(client, "model", None)
+    return f"{name} (външен)" if name and getattr(client, "external", False) else name
+
+
 def _listen_again(session: Session, meeting: db.Meeting) -> list[str]:
     """Вторият модел за реч чува записа веднъж за транскрипт. Проблем с него не спира черновата."""
     if meeting.transcript is None or meeting.transcript.second is not None:
@@ -372,8 +402,8 @@ def draft_meeting(
     transcript = transcript_of(meeting)
     glossary = glossary_terms(meeting)
     вид = protocol_kind(meeting.organization)
-    _expect(session, ЧЕРНОВА, len(format_transcript(transcript)), вид)
-    client = client or _load_model(common.draft_client())
+    _expect(session, ЧЕРНОВА, len(format_transcript(transcript)), вид, is_external(meeting, "draft"))
+    client = client or _model_for(meeting, "draft")
     parts = _Parts()
     client.on_progress = parts
     inputs = dict(glossary=glossary or None, присъстващи=meeting.present, отсъстващи=meeting.absent,
@@ -386,7 +416,7 @@ def draft_meeting(
         протокол = draft_protocol(*args, **inputs)
     add_version(session, meeting, ЧЕРНОВА, протокол,
                 warnings=unheard + warnings + check_protocol(протокол, transcript, glossary=glossary),
-                model=getattr(client, "model", None))
+                model=_model_name(client))
     if with_proofread is None:
         with_proofread = (meeting.options or {}).get("proofread", common.proofread)
     if with_proofread:
@@ -407,13 +437,13 @@ def proofread_meeting(session: Session, meeting: db.Meeting, client: LlmClient |
         second_opinion_meeting(session, meeting, client)
         return
     glossary = glossary_terms(meeting)
-    _expect(session, КОРЕКЦИЯ, len(json.dumps(current.data, ensure_ascii=False)))
-    client = client or _load_model(settings.load().proofread_client())
+    _expect(session, КОРЕКЦИЯ, len(json.dumps(current.data, ensure_ascii=False)), външен=is_external(meeting, "check"))
+    client = client or _model_for(meeting, "check")
     client.on_progress = report_progress
     after, review = proofread(client, Протокол.model_validate(current.data), glossary)
     add_version(session, meeting, КОРЕКЦИЯ, after, review=[r.model_dump() for r in review],
                 warnings=check_protocol(after, transcript_of(meeting), glossary=glossary),
-                model=getattr(client, "model", None))
+                model=_model_name(client))
     meeting.status = "за преглед"
 
 
@@ -429,8 +459,9 @@ def second_opinion_meeting(session: Session, meeting: db.Meeting, client: LlmCli
         raise ValueError("Няма протокол за проверка.")
 
     transcript = transcript_of(meeting)
-    _expect(session, ВТОРО_МНЕНИЕ, len(format_transcript(transcript)), latest(meeting).data.get("вид", РЕЗЮМЕ))
-    client = client or _load_model(settings.load().proofread_client())
+    _expect(session, ВТОРО_МНЕНИЕ, len(format_transcript(transcript)), latest(meeting).data.get("вид", РЕЗЮМЕ),
+            is_external(meeting, "check"))
+    client = client or _model_for(meeting, "check")
     parts = _Parts()
     client.on_progress = parts
 
@@ -462,8 +493,8 @@ def redo_points_meeting(session: Session, meeting: db.Meeting, client: LlmClient
         raise ValueError("Точките се определят наново само на стенографски протокол.")
     transcript = transcript_of(meeting)
     glossary = glossary_terms(meeting)
-    _expect(session, ТОЧКИ, len(format_transcript(transcript)), СТЕНОГРАФСКИ)
-    client = client or _load_model(settings.load().draft_client())
+    _expect(session, ТОЧКИ, len(format_transcript(transcript)), СТЕНОГРАФСКИ, is_external(meeting, "draft"))
+    client = client or _model_for(meeting, "draft")
     parts = _Parts()
     client.on_progress = parts
     agenda = list(meeting.agenda)

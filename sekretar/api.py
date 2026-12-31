@@ -100,6 +100,14 @@ class DraftIn(BaseModel):
     """Избор за новата чернова; без поле — както е за заседанието."""
 
     proofread: bool | None = None
+    external_draft: bool | None = None
+    external_check: bool | None = None
+
+
+class ExternalIn(BaseModel):
+    """Дали тази задача да отиде към външния модел; без поле — както е за заседанието."""
+
+    external: bool | None = None
 
 
 class SettingsIn(BaseModel):
@@ -113,6 +121,23 @@ class SettingsIn(BaseModel):
     second_listener: bool | None = None
     # None — без промяна, празна — без втора папка.
     backup_dir: str | None = None
+    # None — без промяна; празна услуга — без външен модел. Останалото е за избраната услуга.
+    external_service: str | None = None
+    external_url: str | None = None
+    external_key: str | None = None
+    external_model: str | None = None
+
+
+class ServiceOut(BaseModel):
+    """Външна услуга и какво е запазено за нея — без ключа."""
+
+    id: str
+    name: str
+    note: str | None
+    url: str | None
+    fixed: bool
+    key_set: bool
+    model: str | None
 
 
 class SettingsOut(BaseModel):
@@ -127,6 +152,11 @@ class SettingsOut(BaseModel):
     backend: str
     second_listener: bool
     backup_dir: str | None = None
+    external_service: str | None = None
+    external_name: str | None = None
+    external_model: str | None = None
+    external_ready: bool = False
+    external_services: list[ServiceOut] = []
 
 
 class BackupOut(BaseModel):
@@ -376,9 +406,16 @@ def create_app(
         return BackupOut.model_validate(backup.status())
 
     @app.get("/settings/models", response_model=list[ModelOut])
-    def list_models() -> list[ModelOut]:
+    def list_models(external: bool = False) -> list[ModelOut]:
         """Моделите на сървъра по запазените настройки; служи и за проверка на връзката."""
         current = current_settings()
+        if external:
+            try:
+                return [ModelOut.model_validate(m) for m in current.external_models()]
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from exc
+            except LlmError as exc:
+                raise HTTPException(502, str(exc)) from exc
         server = ModelServer(current.base_url, current.api_key, httpx.Client(timeout=15.0))
         try:
             return [ModelOut(id=m["id"], loaded=m.get("loaded")) for m in server.list()]
@@ -388,6 +425,20 @@ def create_app(
             raise HTTPException(502, str(exc)) from exc
         finally:
             server.close()
+
+    def choose_models(meeting: db.Meeting, **chosen: bool | None) -> None:
+        """Изборът за заседанието. Външен модел се приема само изрично и ако е настроен."""
+        given = {k: v for k, v in chosen.items() if v is not None}
+        if any(v for k, v in given.items() if k.startswith("external_")) and not current_settings().external_ready:
+            raise HTTPException(409, "Външният модел не е настроен — изберете услуга, ключ и модел в „Настройки“.")
+        before = dict(meeting.options or {})
+        if any(v for k, v in given.items() if k.startswith("external_")):
+            url = current_settings().external_url
+            if before.get("external_to") != url:  # даденото за друга услуга не важи за тази
+                before |= {"external_draft": False, "external_check": False}
+            given["external_to"] = url
+        if given:
+            meeting.options = {**before, **given}
 
     # --- Организации -------------------------------------------------------
 
@@ -545,6 +596,8 @@ def create_app(
         transcript: Annotated[UploadFile | None, File(description="готов транскрипт — без ASR")] = None,
         proofread: Annotated[bool | None, Form(description="проверка с втори модел след черновата")] = None,
         asr_device: Annotated[settings.AsrDevice | None, Form()] = None,
+        external_draft: Annotated[bool | None, Form(description="черновата с външния модел")] = None,
+        external_check: Annotated[bool | None, Form(description="проверката с външния модел")] = None,
     ) -> MeetingOut:
         org = session.scalar(select(db.Organization).where(db.Organization.slug == organization))
         if org is None:
@@ -563,6 +616,7 @@ def create_app(
         meeting = db.Meeting(organization=org, date=date, agenda=points,
                              options={k: v for k, v in chosen.items() if v is not None},
                              present=_lines(present) or None, absent=_lines(absent), recording_path="")
+        choose_models(meeting, external_draft=external_draft, external_check=external_check)
         session.add(meeting)
         session.flush()
         suffix = Path(recording.filename or "").suffix.lower()
@@ -655,14 +709,14 @@ def create_app(
             raise HTTPException(409, "Заседанието още няма транскрипт.")
         if any(v.approved for v in meeting.versions):
             raise HTTPException(409, "Протоколът е одобрен.")
-        if body is not None and body.proofread is not None:
-            meeting.options = {**(meeting.options or {}), "proofread": body.proofread}
+        if body is not None:
+            choose_models(meeting, **body.model_dump())
         job = jobs.enqueue(session, meeting, jobs.ЧЕРНОВА)
         session.commit()
         return job
 
     @app.post("/meetings/{meeting_id}/second-opinion", response_model=JobOut, status_code=202)
-    def ask_second_opinion(meeting_id: int, session: SessionDep) -> db.Job:
+    def ask_second_opinion(meeting_id: int, session: SessionDep, body: ExternalIn | None = None) -> db.Job:
         """Второ мнение за точките и решенията на готов протокол; текстът не се променя."""
         meeting = meeting_or_404(session, meeting_id)
         if meeting.transcript is None or not meeting.versions:
@@ -671,6 +725,7 @@ def create_app(
             raise HTTPException(409, "Протоколът е одобрен.")
         if any(j.status in ("чака", "работи") for j in meeting.jobs):
             raise HTTPException(409, "Има незавършена задача за това заседание.")
+        choose_models(meeting, external_check=body.external if body else None)
         job = jobs.enqueue(session, meeting, jobs.ВТОРО_МНЕНИЕ)
         session.commit()
         return job
@@ -688,7 +743,7 @@ def create_app(
         return _meeting_out(meeting)
 
     @app.post("/meetings/{meeting_id}/points", response_model=JobOut, status_code=202)
-    def redo_points(meeting_id: int, session: SessionDep) -> db.Job:
+    def redo_points(meeting_id: int, session: SessionDep, body: ExternalIn | None = None) -> db.Job:
         """Определя точките наново — нова редакция със същите изказвания и решения."""
         meeting = meeting_or_404(session, meeting_id)
         if meeting.transcript is None or not meeting.versions:
@@ -699,6 +754,7 @@ def create_app(
             raise HTTPException(409, "Протоколът е одобрен.")
         if any(j.status in ("чака", "работи") for j in meeting.jobs):
             raise HTTPException(409, "Има незавършена задача за това заседание.")
+        choose_models(meeting, external_draft=body.external if body else None)
         job = jobs.enqueue(session, meeting, jobs.ТОЧКИ)
         session.commit()
         return job

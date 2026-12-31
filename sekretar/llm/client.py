@@ -12,7 +12,8 @@ import os
 import re
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any, TypeVar
 
 import httpx
@@ -132,6 +133,31 @@ def _strip_json_fence(text: str) -> str:
     return text
 
 
+class _ServiceError(LlmError):
+    """Отказ на външната услуга; ``wait`` — след колко секунди самата тя иска нов опит."""
+
+    def __init__(self, status: int, message: str, wait: float = 0.0) -> None:
+        super().__init__(message)
+        self.status, self.wait = status, wait
+
+
+_REFUSED = {
+    401: "Външната услуга отказа достъп — проверете ключа в „Настройки“.",
+    403: "Външната услуга отказа достъп — проверете ключа и правата му.",
+    404: "Външната услуга не намира модела — проверете името и адреса в „Настройки“.",
+    429: "Лимитът на външната услуга е изчерпан — изчакайте или проверете плана си.",
+}
+# При претоварване или лимит за минута: нов опит след толкова секунди.
+_WAITS = (5.0, 15.0, 30.0, 60.0)
+
+
+def _text_of(content: Any) -> str:
+    """Текстът от отговора; Mistral го дава на части, като отделя мисленето."""
+    if isinstance(content, list):
+        return "".join(p.get("text") or "" for p in content if isinstance(p, dict) and p.get("type") == "text")
+    return content or ""
+
+
 class OpenAICompatClient(LlmClient):
     """Клиент за OpenAI-съвместими API (Ollama, llama.cpp server, vLLM…)."""
 
@@ -144,9 +170,16 @@ class OpenAICompatClient(LlmClient):
         temperature: float | None = 0.0,
         http_client: httpx.Client | None = None,
         extra_body: dict[str, object] | None = None,
+        external: bool = False,
     ) -> None:
         """``extra_body`` се добавя към всяка заявка — например
-        ``{"chat_template_kwargs": {"enable_thinking": False}}`` изключва мисленето."""
+        ``{"chat_template_kwargs": {"enable_thinking": False}}`` изключва мисленето.
+
+        ``external`` — платена услуга извън компютъра (Gemini, OpenAI): изчаква при лимит,
+        обяснява отказите и не разчита на полетата, които знаят само локалните сървъри."""
+        self.external = external
+        self.effort: str | None = "high" if external else None  # колко да мисли външният модел
+        self._refused: set[str] = set()  # незадължителни полета, които услугата не приема
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.api_key = api_key
@@ -171,13 +204,12 @@ class OpenAICompatClient(LlmClient):
         if self.temperature is not None:
             body["temperature"] = self.temperature
         body.update(self.extra_body)
+        if self.effort:  # OpenRouter описва степента в отделен обект
+            key, value = ("reasoning", {"effort": self.effort}) if "openrouter.ai" in self.base_url else (
+                "reasoning_effort", self.effort)
+            body[key] = value
         try:
-            if self.on_progress is not None:
-                data = self._stream(body, headers)
-            else:
-                response = self._http.post(f"{self.base_url}/chat/completions", json=body, headers=headers)
-                response.raise_for_status()
-                data = response.json()
+            data = self._ask_external(body, headers) if self.external else self._ask(body, headers)
             _raise_server_error(data)
             self._record(data)
             choice = data["choices"][0]
@@ -186,7 +218,11 @@ class OpenAICompatClient(LlmClient):
                     "Отговорът е отрязан от лимита за токени (finish_reason=\"length\"). "
                     "Повторение няма да помогне — увеличете максималните токени или намалете входа."
                 )
+            if self.external and choice.get("finish_reason") == "content_filter":
+                raise LlmError("Външната услуга отказа да обработи текста (филтър за съдържание). Ползвайте локалния модел.")
             content = choice.get("message", {}).get("content")
+            if isinstance(content, list):
+                content = _text_of(content)
             if not isinstance(content, str):
                 raise LlmError(
                     f"OpenAI-съвместимият API върна нетекстово съдържание: {content!r}. "
@@ -196,9 +232,62 @@ class OpenAICompatClient(LlmClient):
         except (httpx.HTTPError, KeyError, ValueError) as exc:
             raise LlmError(f"OpenAI-съвместимият API върна грешка: {exc}") from exc
 
+    def _ask(self, body: dict[str, object], headers: dict[str, str]) -> dict[str, Any]:
+        if self.on_progress is not None:
+            return self._stream(body, headers)
+        response = self._http.post(f"{self.base_url}/chat/completions", json=body, headers=headers)
+        self._check(response)
+        return response.json()
+
+    def _ask_external(self, body: dict[str, object], headers: dict[str, str]) -> dict[str, Any]:
+        waits = list(_WAITS)
+        while True:
+            for name in self._refused:
+                body.pop(name, None)
+            try:
+                return self._ask(body, headers)
+            except _ServiceError as exc:
+                # Не всеки модел приема степен на мислене, а не всяка услуга — отчета за токените.
+                extra = next((n for n in ("reasoning", "reasoning_effort", "stream_options")
+                              if n not in self._refused and (n in body or n == "stream_options" and self.on_progress)), None)
+                if exc.status in (400, 422) and extra:
+                    self._refused.add(extra)
+                    continue
+                if exc.status not in (429, 500, 502, 503, 504, 529) or not waits:
+                    raise
+                pause = min(max(waits.pop(0), exc.wait), 120.0)
+            except httpx.ConnectError as exc:
+                if not waits:
+                    raise LlmError("Няма връзка с външната услуга — проверете интернета и адреса в „Настройки“.") from exc
+                pause = waits.pop(0)
+            self._progress(етап="изчаква външната услуга")
+            time.sleep(pause)
+
+    def _check(self, response: httpx.Response) -> None:
+        if not self.external or response.is_success:
+            response.raise_for_status()
+            return
+        response.read()
+        try:
+            data = response.json()
+            error = (data[0] if isinstance(data, list) else data)["error"]
+            detail = str(error.get("message") if isinstance(error, dict) else error)
+        except (ValueError, KeyError, IndexError, TypeError):
+            detail = response.text
+        if self.api_key:
+            detail = detail.replace(self.api_key, "…")
+        try:
+            wait = float(response.headers.get("retry-after", 0))
+        except ValueError:
+            wait = 0.0
+        message = _REFUSED.get(response.status_code, f"Външната услуга върна грешка {response.status_code}.")
+        raise _ServiceError(response.status_code, f"{message} ({detail.strip()[:300]})", wait)
+
     def _stream(self, body: dict[str, object], headers: dict[str, str]) -> dict[str, Any]:
         """Поточен отговор (за напредъка) — сглобява се във вида на обикновения."""
-        body = {**body, "stream": True, "stream_options": {"include_usage": True}}
+        body = {**body, "stream": True}
+        if "stream_options" not in self._refused:
+            body["stream_options"] = {"include_usage": True}
         content: list[str] = []
         reasoning: list[str] = []
         data: dict[str, Any] = {}
@@ -206,7 +295,7 @@ class OpenAICompatClient(LlmClient):
         last = 0.0
         first: float | None = None  # първият токен — скоростта е от него, без четенето на входа
         with self._http.stream("POST", f"{self.base_url}/chat/completions", json=body, headers=headers) as response:
-            response.raise_for_status()
+            self._check(response)
             for line in response.iter_lines():
                 if not line.startswith("data:"):
                     continue
@@ -220,13 +309,15 @@ class OpenAICompatClient(LlmClient):
                         data[key] = chunk[key]
                 for choice in chunk.get("choices") or []:
                     delta = choice.get("delta") or {}
-                    if delta.get("reasoning_content"):
-                        reasoning.append(delta["reasoning_content"])
-                    if delta.get("content"):
-                        content.append(delta["content"])
+                    if thought := delta.get("reasoning_content") or delta.get("reasoning"):
+                        reasoning.append(str(thought))
+                    if text := _text_of(delta.get("content")):
+                        content.append(text)
                     finish = choice.get("finish_reason") or finish
                 now = time.monotonic()
                 tokens = len(content) + len(reasoning)
+                if self.external and tokens:  # пристига на големи парчета, а не по токен
+                    tokens = max(1, sum(map(len, content)) // 3)
                 if tokens and first is None:
                     first = now
                 if now - last >= 1:
@@ -259,57 +350,109 @@ class OpenAICompatClient(LlmClient):
             self._http.close()
 
 
+# При отказ от защитните филтри на тези модели услугата сама пробва друг свой модел.
+_WITH_FALLBACK = ("claude-fable-5", "claude-opus-5", "claude-sonnet-5-5", "claude-sonnet-5-6")
+
+
 class AnthropicClient(LlmClient):
-    """Клиент за Anthropic Messages API."""
+    """Claude през официалния пакет ``anthropic`` — той сам повтаря при претоварване."""
+
+    external = True
 
     def __init__(
         self,
         model: str,
         api_key: str,
         base_url: str = "https://api.anthropic.com",
-        max_tokens: int = 16000,
-        timeout: float = 600.0,
-        http_client: httpx.Client | None = None,
+        max_tokens: int = 64_000,
+        timeout: float = 900.0,
+        http_client: Any = None,
     ) -> None:
+        """``http_client`` е за тестовете (``anthropic.DefaultHttpxClient``)."""
+        try:
+            import anthropic
+        except ImportError as exc:
+            raise LlmError("Липсва пакетът „anthropic“ — изпълнете отново инсталацията от README.") from exc
+        self._sdk = anthropic
         self.model = model
         self.api_key = api_key
-        self.base_url = base_url.rstrip("/")
         self.max_tokens = max_tokens
-        self._owns_http_client = http_client is None
-        self._http = http_client or httpx.Client(timeout=timeout)
+        self.effort: str | None = "high"
+        self._plain = False  # по-стар модел, който не приема степен на мислене
+        self._client = anthropic.Anthropic(
+            api_key=api_key, base_url=base_url, timeout=timeout, max_retries=4, http_client=http_client)
+
+    def models(self) -> list[dict[str, Any]]:
+        with self._explained():
+            return [{"id": m.id} for m in self._client.models.list()]
 
     def chat(self, system: str, user: str) -> str:
-        headers = {
-            "x-api-key": self.api_key,
-            "anthropic-version": "2023-06-01",
-            "Content-Type": "application/json",
-        }
-        body = {
-            "model": self.model,
-            "system": system,
-            "messages": [{"role": "user", "content": user}],
-            "max_tokens": self.max_tokens,
-        }
-        try:
-            response = self._http.post(f"{self.base_url}/v1/messages", json=body, headers=headers)
-            response.raise_for_status()
-            data = response.json()
-            if data.get("stop_reason") == "max_tokens":
-                raise LlmError(
-                    "Отговорът е отрязан от лимита за токени (stop_reason=\"max_tokens\"). "
-                    "Повторение няма да помогне — увеличете max_tokens или намалете входа."
-                )
-            return "".join(
-                block.get("text", "")
-                for block in data.get("content", [])
-                if block.get("type") == "text"
+        with self._explained():
+            try:
+                message = self._ask(system, user)
+            except self._sdk.BadRequestError:
+                if self._plain or not self.effort:
+                    raise
+                self._plain = True
+                message = self._ask(system, user)
+        if message.stop_reason == "max_tokens":
+            raise LlmError(
+                "Отговорът е отрязан от лимита за токени (stop_reason=\"max_tokens\"). "
+                "Повторение няма да помогне — увеличете max_tokens или намалете входа."
             )
-        except (httpx.HTTPError, KeyError, ValueError) as exc:
-            raise LlmError(f"Anthropic API върна грешка: {exc}") from exc
+        if message.stop_reason == "refusal":
+            raise LlmError("Claude отказа да обработи текста (филтър за съдържание). Ползвайте локалния модел.")
+        return "".join(block.text for block in message.content if block.type == "text")
+
+    def _ask(self, system: str, user: str) -> Any:
+        options: dict[str, Any] = {}
+        if self.effort and not self._plain:
+            options = {"thinking": {"type": "adaptive"}, "output_config": {"effort": self.effort}}
+        if self.model.startswith(_WITH_FALLBACK):
+            options |= {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
+        started, last, size, stage = time.monotonic(), 0.0, 0, "чете входа"
+        with self._client.beta.messages.stream(
+            model=self.model, max_tokens=self.max_tokens, system=system,
+            messages=[{"role": "user", "content": user}], **options,
+        ) as stream:
+            for event in stream:
+                if event.type == "content_block_start":
+                    stage = {"thinking": "мисли", "text": "пише"}.get(event.content_block.type, stage)
+                elif event.type == "text":
+                    size += len(event.text)
+                now = time.monotonic()
+                if now - last >= 1:
+                    last = now
+                    tokens = size // 3  # приблизително; точният брой идва накрая
+                    self._progress(етап=stage, токени=tokens, скорост=round(tokens / (now - started), 1) if tokens else None)
+            message = stream.get_final_message()
+        self._progress(токени=message.usage.output_tokens)
+        return message
+
+    @contextmanager
+    def _explained(self) -> Iterator[None]:
+        sdk = self._sdk
+
+        def error(text: str, exc: Exception) -> LlmError:
+            return LlmError(f"{text} ({str(exc).replace(self.api_key, '…')[:300]})")
+
+        try:
+            yield
+        except (sdk.AuthenticationError, sdk.PermissionDeniedError) as exc:
+            raise error(_REFUSED[401], exc) from exc
+        except sdk.NotFoundError as exc:
+            raise error(_REFUSED[404], exc) from exc
+        except sdk.RateLimitError as exc:
+            raise error(_REFUSED[429], exc) from exc
+        except sdk.APIStatusError as exc:
+            raise error(f"Външната услуга върна грешка {exc.status_code}.", exc) from exc
+        except sdk.APIConnectionError as exc:
+            raise error("Няма връзка с външната услуга — проверете интернета.", exc) from exc
+        except sdk.AnthropicError as exc:
+            raise error("Външната услуга не отговори както се очаква.", exc) from exc
 
     def close(self) -> None:
-        if self._owns_http_client:
-            self._http.close()
+        self._client.close()
 
 
 def client_from_env() -> LlmClient:

@@ -189,6 +189,14 @@ def _plausible(raw: str, edited: str | None) -> bool:
 @contextmanager
 def _without_thinking(client: LlmClient) -> Iterator[None]:
     """Редакцията не иска мислене — с него 6 часа реч биха отнели цяла нощ."""
+    if getattr(client, "external", False):
+        # При част от външните модели мисленето не се изключва — само се намалява.
+        before, client.effort = client.effort, "low"
+        try:
+            yield
+        finally:
+            client.effort = before
+        return
     extra = getattr(client, "extra_body", None)
     if extra is None:
         yield

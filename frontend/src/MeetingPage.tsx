@@ -18,6 +18,7 @@ import { isUnknownVoice, pointAt, statementId, textField, warningPoint } from '.
 import { ExportDialog } from './ExportDialog'
 import { PointsDialog } from './PointsDialog'
 import { RedraftDialog } from './RedraftDialog'
+import { SecondOpinionDialog } from './SecondOpinionDialog'
 import { ReviewPanel, type ReviewView } from './ReviewPanel'
 import { StatusBadge } from './StatusBadge'
 import { formatTime, parseTime } from './time'
@@ -40,6 +41,7 @@ export function MeetingPage({ id }: { id: number }) {
   const [exporting, setExporting] = useState(false)
   const [redrafting, setRedrafting] = useState(false)
   const [pointing, setPointing] = useState(false)
+  const [asking, setAsking] = useState(false)
   const [review, setReview] = useState<ЗаПреглед[]>([])
   // Версията, с която се пази списъкът — секретарят отбелязва в нея какво е проверил.
   const [reviewVersion, setReviewVersion] = useState<number | null>(null)
@@ -438,27 +440,17 @@ export function MeetingPage({ id }: { id: number }) {
     }
   }
 
-  const askSecondOpinion = async () => {
-    if (!meeting) return
+  const askSecondOpinion = () => {
     if (unsaved) {
       setError('Първо запазете промените — вторият модел се сравнява със запазения протокол.')
       return
     }
-    const ok = window.confirm(
-      'Вторият модел ще определи точките и решенията от транскрипта и ще отбележи къде се различават от протокола. ' +
-        'Текстът не се променя.\n\nОтнема около 10–15 минути за час запис.',
-    )
-    if (!ok) return
-    try {
-      await api.secondOpinion(meeting.id)
-      setMeeting(await api.meeting(meeting.id))
-    } catch (e) {
-      fail(e)
-    }
+    setAsking(true)
   }
 
-  const redraftStarted = () => {
+  const jobStarted = () => {
     setRedrafting(false)
+    setAsking(false)
     api.meeting(id).then(setMeeting).catch(fail)
   }
 
@@ -559,7 +551,8 @@ export function MeetingPage({ id }: { id: number }) {
           onChanged={setMeeting}
         />
       )}
-      {redrafting && <RedraftDialog meeting={meeting} onClose={() => setRedrafting(false)} onStarted={redraftStarted} />}
+      {redrafting && <RedraftDialog meeting={meeting} onClose={() => setRedrafting(false)} onStarted={jobStarted} />}
+      {asking && <SecondOpinionDialog meeting={meeting} onClose={() => setAsking(false)} onStarted={jobStarted} />}
       {error && <p className="error bar-error" onClick={() => setError(null)}>{error}</p>}
       {failedJob && meeting.status === 'грешка' && (
         <p className="error bar-error">

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { api, type Meeting } from './api'
+import { api, type Meeting, type Settings } from './api'
+import { ExternalChoice } from './ExternalChoice'
 
 /** Дневният ред след създаването на заседанието и определяне на точките наново. */
 export function PointsDialog({ meeting, verbatim, unsaved, onClose, onChanged }: {
@@ -11,10 +12,15 @@ export function PointsDialog({ meeting, verbatim, unsaved, onClose, onChanged }:
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [agenda, setAgenda] = useState(meeting.agenda.join('\n'))
+  const [settings, setSettings] = useState<Settings | null>(null)
+  const [external, setExternal] = useState(meeting.options?.external_draft ?? false)
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  useEffect(() => dialog.current?.showModal(), [])
+  useEffect(() => {
+    dialog.current?.showModal()
+    api.settings().then(setSettings, (e: Error) => setError(e.message))
+  }, [])
 
   const save = async (redo: boolean) => {
     setSending(true)
@@ -22,7 +28,7 @@ export function PointsDialog({ meeting, verbatim, unsaved, onClose, onChanged }:
     try {
       onChanged(await api.saveAgenda(meeting.id, agenda))
       if (redo) {
-        await api.redoPoints(meeting.id)
+        await api.redoPoints(meeting.id, external && (settings?.external_ready ?? false))
         onChanged(await api.meeting(meeting.id))
       }
       dialog.current?.close()
@@ -49,12 +55,13 @@ export function PointsDialog({ meeting, verbatim, unsaved, onClose, onChanged }:
       ) : (
         <p className="hint small">Новият дневен ред важи за следващата чернова; готовият протокол не се променя.</p>
       )}
+      {verbatim && <ExternalChoice settings={settings} options={[{ label: 'Точките', checked: external, onChange: setExternal }]} />}
       {error && <p className="error">{error}</p>}
       <div className="dialog-actions">
         <button onClick={() => dialog.current?.close()}>Отказ</button>
         <button className={verbatim ? undefined : 'primary'} onClick={() => save(false)} disabled={sending}>Запази дневния ред</button>
         {verbatim && (
-          <button className="primary" onClick={() => save(true)} disabled={sending || unsaved}>Определи точките наново</button>
+          <button className="primary" onClick={() => save(true)} disabled={sending || unsaved || !settings}>Определи точките наново</button>
         )}
       </div>
     </dialog>

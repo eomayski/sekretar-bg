@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { api, ASR_DEVICES, type Meeting, type Organization, type Settings } from './api'
 import { AttendanceField, type Attendance } from './AttendanceField'
+import { ExternalChoice } from './ExternalChoice'
 import { OrganizationForm } from './OrganizationsPage'
 
 export function NewMeetingForm({ onCreated }: { onCreated: (m: Meeting) => void }) {
@@ -10,6 +11,8 @@ export function NewMeetingForm({ onCreated }: { onCreated: (m: Meeting) => void 
   const [slug, setSlug] = useState<string | null>(null)
   const [attendance, setAttendance] = useState<Attendance>({})
   const [defaults, setDefaults] = useState<Settings | null>(null)
+  const [externalDraft, setExternalDraft] = useState(false)
+  const [externalCheck, setExternalCheck] = useState(false)
 
   useEffect(() => {
     api.organizations().then(setOrgs, (e: Error) => setError(e.message))
@@ -28,6 +31,8 @@ export function NewMeetingForm({ onCreated }: { onCreated: (m: Meeting) => void 
     if (transcript instanceof File && transcript.size === 0) form.delete('transcript')
     // Неотметната отметка не влиза във формата, а трябва да се изпрати като „не“.
     if (defaults) form.set('proofread', String(form.has('proofread')))
+    form.set('external_draft', String(externalDraft))
+    form.set('external_check', String(externalCheck && form.get('proofread') === 'true'))
     if (members.length > 0) {
       const marked = (state: string) => members.filter((m) => attendance[m] === state)
       const [present, absent] = [marked('присъства'), marked('отсъства')]
@@ -129,6 +134,10 @@ export function NewMeetingForm({ onCreated }: { onCreated: (m: Meeting) => void 
               {ASR_DEVICES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select>
           </label>
+          <ExternalChoice settings={defaults} options={[
+            { label: 'Чернова', checked: externalDraft, onChange: setExternalDraft },
+            { label: 'Проверка', checked: externalCheck, onChange: setExternalCheck },
+          ]} />
         </details>
       )}
       {error && <p className="error">{error}</p>}

@@ -284,6 +284,18 @@ must be in Bulgarian.
   worker re-reads them before every job. The Unsloth key is write-only in the API and bound to
   the address it was entered for (a changed address must never receive the old key). The API
   has no login — it is for this computer only.
+  External model (2026-12-31, settings page): a service is chosen from a list (`settings.SERVICES`: Gemini, OpenAI, Claude,
+  Mistral, OpenRouter, or another one in the OpenAI format by address); each keeps its own write-only key and model. Never used by default: it is ticked per meeting and step (`Meeting.options`: `external_draft` — also „Точки“,
+  `external_check`), with a warning that the text and the names leave the computer; the API refuses it when not configured.
+  The consent holds for one address (`options.external_to`): after a change of service the job fails until it is given again.
+  ASR and voiceprints stay local. The key is bound to its address and is not in backups; https only. Such a client
+  (`OpenAICompatClient(external=True)`) sends no `chat_template_kwargs` and no temperature, only `reasoning_effort` („high“,
+  „low“ for verbatim editing; dropped on 400/422; OpenRouter takes it as `reasoning.effort`), and waits on 429/5xx. Claude goes
+  through the official `anthropic` package (`AnthropicClient`: streaming, adaptive thinking, server-side fallback on refusal).
+  First real run (gemini-4-hydrogen, ВАдвС 26.11.2026 without its agenda, one run, 2026-12-31): 5.5 min against 35 with Qwen, points as
+  in the official protocol, 5 of 5 decisions under the right one, 75 % of its words in the protocol (Qwen 74 %). More literal: it
+  leaves misheard words and „[неясно]“ (46 against 27). The other services are tried only with fakes. Useful without a GPU. Google's terms: unpaid use may be read by people and used for training, and only paid services may be offered
+  to users in the EEA.
   Backup (`sekretar/backup.py`, 2026-12-29): `sekretar.run` makes one zip (database snapshot, voiceprints, settings
   without the key) in `data/backup` before the API starts, because the API may add columns; the last 10 and one per
   month are kept, nothing new when nothing changed. A second folder (external disk, settings page) gets the same zips and the

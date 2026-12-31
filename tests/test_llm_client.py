@@ -2,7 +2,9 @@
 
 import json
 
+import anthropic
 import httpx
+import httpx2
 import pytest
 
 from sekretar.llm.client import (
@@ -150,24 +152,64 @@ def test_openai_finish_reason_length_хвърля_llmerror() -> None:
     assert "токени" in str(excinfo.value)
 
 
-def test_anthropic_max_tokens_хвърля_llmerror() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200,
-            json={
-                "content": [{"type": "text", "text": "част отговор"}],
-                "stop_reason": "max_tokens",
-            },
-        )
+def _claude(*answers, seen: list | None = None, model: str = "claude-opus-5-6") -> AnthropicClient:
+    """``answers`` са (код, причина за край или съобщение за грешка) подред."""
+    left = list(answers)
 
-    client = AnthropicClient(
-        model="claude-test",
-        api_key="sk-test",
-        http_client=_mock_client(handler),
-    )
-    with pytest.raises(LlmError) as excinfo:
-        client.chat("s", "u")
-    assert "токени" in str(excinfo.value)
+    def handler(request):
+        if seen is not None:
+            seen.append((str(request.url), json.loads(request.content), dict(request.headers)))
+        code, text = left.pop(0)
+        if code != 200:
+            return httpx2.Response(code, json={"type": "error", "error": {"type": "error", "message": text}})
+        usage = {"input_tokens": 5, "output_tokens": 1}
+        events = [
+            {"type": "message_start", "message": {"id": "m", "type": "message", "role": "assistant", "model": model,
+             "content": [], "stop_reason": None, "stop_sequence": None, "usage": usage}},
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": "", "signature": ""}},
+            {"type": "content_block_stop", "index": 0},
+            {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}},
+            {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "част 1"}},
+            {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "част 2"}},
+            {"type": "content_block_stop", "index": 1},
+            {"type": "message_delta", "delta": {"stop_reason": text, "stop_sequence": None}, "usage": {"output_tokens": 42}},
+            {"type": "message_stop"},
+        ]
+        body = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events)
+        return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=body.encode())
+
+    return AnthropicClient(model=model, api_key="sk-test",
+                           http_client=anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(handler)))
+
+
+def test_claude_заявка_и_напредък() -> None:
+    seen: list = []
+    progress: list = []
+    client = _claude((200, "end_turn"), seen=seen)
+    client.on_progress = progress.append
+    assert client.chat("s", "u") == "част 1част 2"
+    url, body, headers = seen[0]
+    assert url.startswith("https://api.anthropic.com/v1/messages")
+    assert body["output_config"] == {"effort": "high"} and body["thinking"] == {"type": "adaptive"}
+    assert "temperature" not in body and body["fallbacks"] == "default"
+    assert "server-side-fallback" in headers["anthropic-beta"]
+    assert progress[-1]["токени"] == 42
+
+
+def test_claude_по_стар_модел_без_степен_на_мислене() -> None:
+    seen: list = []
+    client = _claude((400, "effort is not supported"), (200, "end_turn"), seen=seen, model="claude-haiku-4-5")
+    assert client.chat("s", "u") == "част 1част 2"
+    assert ["output_config" in body for _, body, _ in seen] == [True, False] and "fallbacks" not in seen[0][1]
+
+
+@pytest.mark.parametrize(("answer", "text"), [
+    ((200, "max_tokens"), "токени"), ((200, "refusal"), "отказа"), ((401, "bad sk-test"), "ключа"), ((404, "x"), "модела"),
+])
+def test_claude_отказите_са_обяснени(answer, text) -> None:
+    with pytest.raises(LlmError, match=text) as caught:
+        _claude(answer).chat("s", "u")
+    assert "sk-test" not in str(caught.value)
 
 
 def test_openai_http_грешка_хвърля_llmerror() -> None:
@@ -181,40 +223,6 @@ def test_openai_http_грешка_хвърля_llmerror() -> None:
     )
     with pytest.raises(LlmError):
         client.chat("s", "u")
-
-
-def test_anthropic_клиент_хедъри_и_пропуска_thinking() -> None:
-    captured: dict = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        captured["url"] = str(request.url)
-        captured["headers"] = dict(request.headers)
-        captured["body"] = json.loads(request.content)
-        return httpx.Response(
-            200,
-            json={
-                "content": [
-                    {"type": "thinking", "thinking": "скрито мислене"},
-                    {"type": "text", "text": "част 1"},
-                    {"type": "text", "text": "част 2"},
-                ]
-            },
-        )
-
-    client = AnthropicClient(
-        model="claude-test",
-        api_key="sk-test",
-        http_client=_mock_client(handler),
-    )
-    result = client.chat("s", "u")
-
-    assert result == "част 1част 2"
-    assert captured["url"] == "https://api.anthropic.com/v1/messages"
-    assert captured["headers"]["x-api-key"] == "sk-test"
-    assert captured["headers"]["anthropic-version"] == "2023-06-01"
-    assert captured["body"]["system"] == "s"
-    assert captured["body"]["messages"] == [{"role": "user", "content": "u"}]
-    assert captured["body"]["max_tokens"] == 16000
 
 
 def test_complete_json_махва_markdown_ограда() -> None:

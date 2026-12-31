@@ -122,6 +122,9 @@ export const ASR_DEVICES: [AsrDevice, string][] = [
 export interface MeetingOptions {
   proofread?: boolean
   asr_device?: AsrDevice
+  /** Черновата или проверката отива към външния модел — избира се изрично. */
+  external_draft?: boolean
+  external_check?: boolean
 }
 
 /** Общите настройки (sekretar/settings.py). Ключът не се връща — само откъде е. */
@@ -137,6 +140,24 @@ export interface Settings {
   backend: string
   /** Втора папка за резервните копия. */
   backup_dir: string | null
+  /** Избраната външна услуга; null — без външен модел. */
+  external_service: string | null
+  external_name: string | null
+  external_model: string | null
+  external_ready: boolean
+  external_services: ExternalService[]
+}
+
+/** Външна услуга и запазеното за нея; ключът не се връща. */
+export interface ExternalService {
+  id: string
+  name: string
+  note: string | null
+  url: string | null
+  /** Адресът е известен и не се въвежда. */
+  fixed: boolean
+  key_set: boolean
+  model: string | null
 }
 
 export interface BackupCopy {
@@ -176,7 +197,11 @@ export interface Backup {
 }
 
 /** api_key: null — без промяна, празен — маха записания. */
-export type SettingsIn = Omit<Settings, 'key_source' | 'backend'> & { api_key: string | null }
+export type SettingsIn = Omit<Settings, 'key_source' | 'backend' | 'external_name' | 'external_ready' | 'external_services'> & {
+  external_url: string | null
+  api_key: string | null
+  external_key: string | null
+}
 
 export interface ServerModel {
   id: string
@@ -373,7 +398,7 @@ export const api = {
   copies: () => request<BackupCopy[]>('/backup/copies'),
   compareCopy: (copy: BackupCopy) => request<CopyMeeting[]>(`/backup/copies/${copy.place}/${copy.name}`),
   restoreCopy: ({ place, name }: BackupCopy) => request<Backup>('/backup/restore', json('POST', { place, name })),
-  serverModels: () => request<ServerModel[]>('/settings/models'),
+  serverModels: (external = false) => request<ServerModel[]>(`/settings/models${external ? '?external=true' : ''}`),
   organizations: () => request<Organization[]>('/organizations'),
   createOrganization: (org: OrganizationIn) => request<Organization>('/organizations', json('POST', org)),
   updateOrganization: (org: OrganizationIn) =>
@@ -406,8 +431,8 @@ export const api = {
   deleteVersion: (id: number, version: number) =>
     request<Meeting>(`/meetings/${id}/protocol/${version}`, { method: 'DELETE' }),
   saveAgenda: (id: number, agenda: string) => request<Meeting>(`/meetings/${id}/agenda`, json('PUT', { agenda })),
-  redoPoints: (id: number) => request<Job>(`/meetings/${id}/points`, { method: 'POST' }),
-  secondOpinion: (id: number) => request<Job>(`/meetings/${id}/second-opinion`, { method: 'POST' }),
+  redoPoints: (id: number, external: boolean) => request<Job>(`/meetings/${id}/points`, json('POST', { external })),
+  secondOpinion: (id: number, external: boolean) => request<Job>(`/meetings/${id}/second-opinion`, json('POST', { external })),
   restyleProtocol: (id: number, protocol: Протокол) =>
     request<Протокол>(`/meetings/${id}/protocol/restyle`, json('POST', protocol)),
   saveDetails: (id: number, details: ДанниПротокол) =>
@@ -418,8 +443,8 @@ export const api = {
     request<ЗаПреглед>(`/meetings/${id}/protocol/${version}/review/${index}`, json('PUT', { done })),
   markChecked: (id: number, version: number, warning: string, done: boolean) =>
     request<string[]>(`/meetings/${id}/protocol/${version}/checked`, json('PUT', { warning, done })),
-  redraft: (id: number, proofread: boolean | null) =>
-    request<Job>(`/meetings/${id}/draft`, json('POST', { proofread })),
+  redraft: (id: number, choice: { proofread: boolean | null; external_draft: boolean; external_check: boolean }) =>
+    request<Job>(`/meetings/${id}/draft`, json('POST', choice)),
   retry: (jobId: number) => request<Job>(`/jobs/${jobId}/retry`, { method: 'POST' }),
 }
 
