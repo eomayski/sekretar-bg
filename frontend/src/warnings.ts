@@ -25,7 +25,7 @@ export function groupOf(warning: string): Group {
   if (warning.includes('думи, които не са разпознати в записа')) return 'думи'
   if (warning.includes('изпуснат текст') || warning.includes('моделът не редактира')) return 'текст'
   if (/^Точка \d+, решение \d+/.test(warning)) return 'решения'
-  if (/числото „|номерът на дело „/.test(warning)) return 'числа'
+  if (/числото „|номерът на дело „|годината в „/.test(warning)) return 'числа'
   if (/в транскрипта няма ред|\] говори .+, а не /.test(warning)) return 'имена'
   return 'решения'
 }

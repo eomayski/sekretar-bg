@@ -12,7 +12,7 @@ from difflib import SequenceMatcher
 
 from sekretar.proofread import same_word
 from sekretar.schema import СТЕНОГРАФСКИ, Гласуване, Протокол, Точка
-from sekretar.spoken import Spoken, is_number_word, spoken_numbers
+from sekretar.spoken import Spoken, _runs, is_number_word, spoken_numbers
 from sekretar.style import SPOKEN, restyle
 from sekretar.transcript import Transcript, Word, format_timestamp, parse_timestamp
 
@@ -225,6 +225,53 @@ def check_audio(
                     f"Точка {точка.номер}: преслушайте [{изказване.час}] {изказване.говорител} — "
                     + "; ".join(reasons) + "."
                 )
+    return warnings
+
+
+_MONTHS = ("януари", "февруари", "март", "април", "май", "юни", "юли", "август", "септември", "октомври", "ноември", "декември")
+_DATE_RE = re.compile(rf"(?<!\d)(\d{{1,2}})(?:\.\s?(\d{{1,2}})\.\s?|\s+({'|'.join(_MONTHS)})\s+)(20\d\d)(?!\d)", re.I)
+
+
+def _core(word: Word) -> str:
+    return re.sub(r"^\W+|\W+$", "", word.word).lower()
+
+
+def check_dates(протокол: Протокол, transcript: Transcript) -> list[str]:
+    """Дати, чиято година в записа е друга („13 ноември 2025“, а е казано 2026).
+
+    Проверката на числата не ги хваща: годината се чува някъде наоколо, но за друго.
+    """
+    words = transcript.words
+    runs = _runs(words)
+    before, after = {b: a for a, b in runs}, dict(runs)
+    said: dict[tuple[int, int], list[tuple[set[str], Word, str]]] = {}
+    for i, word in enumerate(words):
+        if _core(word) not in _MONTHS or i not in before or i + 1 not in after:
+            continue
+        first, last = before[i], after[i + 1]
+        years = set().union(*(s.readings for s in spoken_numbers(words[i + 1 : last])))
+        years = {y if len(y) == 4 else f"20{y}" for y in years if re.fullmatch(r"20\d\d|[1-9]\d", y)}
+        if not years:
+            continue
+        quote = " ".join(w.word for w in words[first:last])
+        for day in set().union(*(s.readings for s in spoken_numbers(words[first:i]))):
+            said.setdefault((int(day), _MONTHS.index(_core(word)) + 1), []).append((years, words[first], quote))
+    warnings: list[str] = []
+
+    def scan(where: str, text: str | None) -> None:
+        for m in _DATE_RE.finditer(text or ""):
+            month = int(m[2]) if m[2] else _MONTHS.index(m[3].lower()) + 1
+            heard = said.get((int(m[1]), month), [])
+            if heard and not any(m[4] in years for years, _, _ in heard):
+                places = ", ".join(f"[{format_timestamp(w.start)}] „{q}“" for _, w, q in heard[:3])
+                warnings.append(f"{where}: годината в „{m[0]}“ не е чутата — чува се {places}.")
+
+    for точка in протокол.точки:
+        for изказване in точка.изказвания:
+            scan(f"Точка {точка.номер}, изказване [{изказване.час}]", изказване.резюме)
+        scan(f"Точка {точка.номер}, обсъждане", точка.обсъждане)
+        for k, решение in enumerate(точка.решения, start=1):
+            scan(f"Точка {точка.номер}, решение {k}", " | ".join(filter(None, (решение.текст, решение.предложение, решение.срок))))
     return warnings
 
 
@@ -497,6 +544,7 @@ def check_protocol(
         + check_latin(протокол, glossary)
         + check_votes(протокол)
         + check_wording(протокол, transcript, machine)
+        + check_dates(протокол, transcript)
         + check_numbers(протокол, transcript, glossary)
         + check_audio(протокол, transcript, glossary=glossary)
     )

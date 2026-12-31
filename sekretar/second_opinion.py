@@ -37,7 +37,7 @@ def second_opinion(
     Моделът отговаря дълго и през това време секретарят може да редактира — затова
     протоколът може да е функция, която го взема чак за сравнението.
     """
-    pieces, texts = raw_pieces(transcript)
+    pieces, texts = raw_pieces(transcript, glossary)
     total, step = len(structure_parts(texts)), 0
 
     def next_part() -> None:

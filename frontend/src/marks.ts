@@ -167,7 +167,12 @@ export function findMarks(p: Протокол, warnings: string[], opinions: З�
 
     const number = w.match(/числото „(\d+)“/)?.[1]
     const latin = w.match(/: (?:дума на латиница|смесени кирилица и латиница) „([^“]+)“/)?.[1]
-    const find = number ? (t: string) => numberRanges(t, number) : latin ? (t: string) => wordRanges(t, latin) : null
+    const dated = w.match(/годината в „([^“]+)“/)?.[1]
+    const dateRanges = (t: string): Range[] => (dated ? t.split(dated).slice(0, -1) : []).map((_, i, parts) => {
+      const at = parts.slice(0, i + 1).join(dated).length
+      return [at, at + dated!.length]
+    })
+    const find = dated ? dateRanges : number ? (t: string) => numberRanges(t, number) : latin ? (t: string) => wordRanges(t, latin) : null
 
     const caseNumber = w.match(/номерът на дело „(\d+)“/)?.[1]
     if (caseNumber) {

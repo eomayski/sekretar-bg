@@ -13,6 +13,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from itertools import islice
 
+from sekretar.heard import heard_notes
 from sekretar.numbers import _LEXICON
 from sekretar.transcript import Transcript, Word
 
@@ -95,8 +96,10 @@ def _runs(words: Iterable[Word]) -> list[tuple[int, int]]:
     return runs
 
 
-def mark_unsure(transcript: Transcript) -> Transcript:
+def mark_unsure(transcript: Transcript, glossary: list[str] | None = None) -> Transcript:
     """Копие за LLM-а, в което дописаните от KenLM числови думи не минават за чути.
+
+    Отрязаните имена и съкращенията по букви получават бележка (:mod:`sekretar.heard`).
 
     Иначе „десет хи осемдесет и седем“ стига до него като сигурното 10087. Ако
     същото число е казано другаде без дописаната дума, тя се маха; иначе числото
@@ -108,7 +111,8 @@ def mark_unsure(transcript: Transcript) -> Transcript:
         return transcript  # думите не са подредени по изказванията
     runs = [words[a:b] for a, b in _runs(words)]
     clean = {tuple(_clean(w.word) for w in run) for run in runs if not any(map(_is_unsure, run))}
-    texts = [w.word for w in words]
+    notes = heard_notes(words, glossary)
+    texts = [notes.get(i, w.word) for i, w in enumerate(words)]
     for a, b in _runs(words):
         unsure = [i for i in range(a, b) if _is_unsure(words[i])]
         if not unsure:

@@ -166,6 +166,12 @@ must be in Bulgarian.
      words are said elsewhere without the invented one, it is dropped; otherwise the number
      gets „[неясно]“ (the fragment is sometimes a real, swallowed „хиляди“ — 32060). The
      stored transcript is not changed. Asking the model to do the comparison did not work.
+   - Names and years as heard (`sekretar/heard.py`, 2026-12-31): KenLM also cuts names („Тетилови“ → „Тети“, „АПИС“ → „АПИ“).
+     In the draft input a cut name found in the glossary is restored, another one gets „[или: …]“, and letters read out loud
+     get „[по букви: CCBE]“; the notes are stripped from the result and the stored transcript is not changed. Qwen sometimes
+     writes another year than the one it was given („ноември 2026“ → 2025): `keep_years` puts the heard year back in verbatim
+     text when the piece has one year for that month, `checks.check_dates` flags the rest. On the stored meetings: no false
+     date warnings, three of three wrong years in statements corrected. Not yet measured in a new draft.
    - Anti-hallucination rules in the prompt: only record what was said/adopted; if
      something is unclear, mark it "не е ясно от записа" instead of inventing; every
      decision must be traceable to an actual utterance in the transcript.

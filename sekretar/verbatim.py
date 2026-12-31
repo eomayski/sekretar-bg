@@ -28,6 +28,7 @@ from pydantic import BaseModel, ConfigDict, ValidationInfo, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
 from sekretar.llm import LlmClient, LlmError
+from sekretar.heard import keep_years, strip_notes
 from sekretar.numbers import normalize_numbers
 from sekretar.schema import СТЕНОГРАФСКИ, Изказване, Протокол, Решение, Точка, номерирай_добавените
 from sekretar.spoken import mark_unsure
@@ -57,6 +58,7 @@ EDIT_PROMPT = """Ти си стенограф-редактор. Получава
 - да променяш числа и имена. Име се поправя само към изписването му в речника.
 
 Ако нещо е неразбираемо, остави го както е и сложи след него [неясно]. Бележка [неясно] в текста се запазва.
+„[или: Тетилови]“ след дума е другото, което е чуто на това място: остави изписването, което е истинско име. „[по букви: CCBE]“ значи, че предишните срички са съкращение, казано по букви: напиши само съкращението. Не го заменяй с друго име от речника. Самите бележки не преписвай.
 
 Изходът е само откъсите, в същия ред. Всеки започва на нов ред с номера си: „#12 текст“. Не пиши говорителя. Всеки номер трябва да присъства точно веднъж; не прехвърляй текст между номерата. Ако в откъса има само звуци без смисъл, напиши „#12 -“."""
 
@@ -225,9 +227,9 @@ def _edit(client: LlmClient, header: str, pieces: list[Turn], raw: dict[int, str
     return result
 
 
-def raw_pieces(transcript: Transcript) -> tuple[list[Turn], dict[int, str]]:
+def raw_pieces(transcript: Transcript, glossary: list[str] | None = None) -> tuple[list[Turn], dict[int, str]]:
     """Откъсите и разпознатият им текст; музика и шум (точки без думи) нямат текст."""
-    pieces = mark_unsure(split_turns(transcript)).turns
+    pieces = mark_unsure(split_turns(transcript), glossary).turns
     return pieces, {i: normalize_numbers(p.text.strip()) for i, p in enumerate(pieces) if re.search(r"\w", p.text)}
 
 
@@ -311,7 +313,7 @@ def draft_verbatim(
     Дневният ред е подсказка: може да е непълен или празен и тогава моделът
     добавя точките, които председателят обявява.
     """
-    pieces, raw = raw_pieces(transcript)
+    pieces, raw = raw_pieces(transcript, glossary)
     if not raw:
         raise ValueError("Транскриптът не съдържа изказвания — не може да се състави протокол.")
     ids = list(raw)
@@ -344,7 +346,7 @@ def draft_verbatim(
                     unedited.append(i)
 
     for i in ids:
-        texts[i] = official(texts[i], words_of(pieces[i].text))
+        texts[i] = official(keep_years(raw[i], strip_notes(texts[i])), words_of(pieces[i].text))
     kept = [i for i in ids if texts[i]]
     found = find_structure(client, pieces, {i: texts[i] for i in kept}, agenda, орган, дата, glossary, next_part)
     starts, добавени, unknown = found.starts, found.добавени, bool(found.lost)
