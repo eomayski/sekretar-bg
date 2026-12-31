@@ -16,6 +16,7 @@ import { ProtocolNav } from './ProtocolNav'
 import { JobProgress } from './JobProgress'
 import { isUnknownVoice, pointAt, statementId, textField, warningPoint } from './protocol'
 import { ExportDialog } from './ExportDialog'
+import { PointsDialog } from './PointsDialog'
 import { RedraftDialog } from './RedraftDialog'
 import { ReviewPanel, type ReviewView } from './ReviewPanel'
 import { StatusBadge } from './StatusBadge'
@@ -38,6 +39,7 @@ export function MeetingPage({ id }: { id: number }) {
   const [draft, setDraft] = useState<Протокол | null>(null)
   const [exporting, setExporting] = useState(false)
   const [redrafting, setRedrafting] = useState(false)
+  const [pointing, setPointing] = useState(false)
   const [review, setReview] = useState<ЗаПреглед[]>([])
   // Версията, с която се пази списъкът — секретарят отбелязва в нея какво е проверил.
   const [reviewVersion, setReviewVersion] = useState<number | null>(null)
@@ -501,6 +503,11 @@ export function MeetingPage({ id }: { id: number }) {
         {!approved && (draft || transcript) && (
           <>
             {transcript && <button onClick={() => setRedrafting(true)} disabled={busy}>Нова чернова</button>}
+            {transcript && (
+              <button onClick={() => setPointing(true)} disabled={busy} title="Дневният ред и точките на протокола">
+                Точки
+              </button>
+            )}
             {transcript && draft && (
               <button onClick={askSecondOpinion} disabled={busy} title="Втори модел проверява точките и решенията">
                 Второ мнение
@@ -541,6 +548,15 @@ export function MeetingPage({ id }: { id: number }) {
           names={names}
           onClose={() => setExporting(false)}
           onSaved={(details) => setMeeting((m) => (m ? { ...m, details } : m))}
+        />
+      )}
+      {pointing && (
+        <PointsDialog
+          meeting={meeting}
+          verbatim={draft?.вид === 'стенографски'}
+          unsaved={unsaved}
+          onClose={() => setPointing(false)}
+          onChanged={setMeeting}
         />
       )}
       {redrafting && <RedraftDialog meeting={meeting} onClose={() => setRedrafting(false)} onStarted={redraftStarted} />}

@@ -66,6 +66,8 @@ STRUCTURE_PROMPT = """Получаваш дневния ред и стеногр
 
 1. „начала“: откъсите, в които започва обсъждането на точка от дневния ред — „точка“ е номерът от дневния ред, „откъс“ е номерът на откъса. Меродавно е обявяването от председателя („преминаваме към точка втора“). Споменаване на друга точка не е начало. Номерът, който председателят казва, може да се разминава с дневния ред — води се по темата. Ако в тази част не започва точка, списъкът е празен.
    Дневният ред може да е непълен или да липсва. Ако председателят ясно премине към въпрос, който не е в него („следващата точка касае…“), добави точка: „точка“ е първият свободен номер след вече известните, а „заглавие“ е кратко заглавие с думите от записа. „заглавие“ е null само за точка, която е изброена в „ДНЕВЕН РЕД“ или в „ТОЧКИ, ДОБАВЕНИ ДОСЕГА“. Всяка друга точка се пише със „заглавие“, дори председателят да я е обявил само с номер. Ако дневен ред не е зададен, това са всички точки, които още не са добавени. „основание“ са думите, с които председателят преминава към точката, преписани дословно от записа (най-много 20 думи); ако такива не се чуват, е null. Не е нова точка: смяна на темата вътре в обсъждането; отделно заявление, преписка, оферта или друг въпрос от същата точка; откриването, проверката на кворума и почивките.
+   Точка и подточка: точка с общо име („Правни въпроси“, „Финансово-организационни въпроси“, „Текущи въпроси“) обхваща много отделни доклади, искания, становища и законопроекти. Те са подточки, а не нови точки, дори да са обявени със „следващият въпрос“ или „следващата точка“. Такава точка трае, докато председателят каже, че е изчерпана, или обяви точка със следващия номер или с друга обща тема.
+   Връщане: „продължаваме с останалата част от точка втора“ (често след почивка) е начало на вече известната точка — със стария ѝ номер и „заглавие“ null. То показва и че въпросите преди него са били подточки на същата точка.
 2. „решения“: по един елемент за всяко решение, прието от органа с гласуване или с изрично общо съгласие, в реда на приемане. „откъс“ е откъсът, в който решението се гласува: където председателят кани да се гласува, а ако покана не се чува — където се обявява резултатът или общото съгласие. Не е откъсът, в който предложението е направено или обсъждано. Предложение, което не е гласувано, не е решение. Ако няма решения, списъкът е празен.
 
 За решенията:
@@ -242,6 +244,8 @@ class Structure:
     quotes: dict[int, str] = field(default_factory=dict)  # точка → с какви думи е обявена
     decisions: list[_Решение] = field(default_factory=list)
     lost: list[list[int]] = field(default_factory=list)  # части без валиден отговор
+    # Обявени като точка, но после председателят се връща към предишната: (откъс, заглавие, точка).
+    подточки: list[tuple[int, str, int]] = field(default_factory=list)
 
     def open_at(self, ids: list[int], agenda: list[str]) -> dict[int, int]:
         """Коя точка тече във всеки откъс. Откриването е към първата точка."""
@@ -252,11 +256,48 @@ class Structure:
         return result
 
 
+def _fold_subpoints(found: Structure) -> None:
+    """Добавена точка между две части на друга точка е нейна подточка.
+
+    „Продължаваме с останалата част от точка втора“ идва след почивката, понякога в
+    друга част на записа — моделът вече е обявил въпроса преди нея за отделна точка.
+    Точките от зададения дневен ред не се пипат: те може и да са разместени.
+    """
+    order = [found.starts[i] for i in sorted(found.starts)]
+    for n in list(found.добавени):
+        places = [k for k, point in enumerate(order) if point == n]
+        if not places:
+            continue
+        before = set(order[: places[0]]) - {n}
+        around = [p for p in order[places[-1] + 1 :] if p in before]
+        if not around:
+            continue
+        home = around[0]
+        start = min(i for i, point in found.starts.items() if point == n)
+        found.подточки.append((start, found.добавени.pop(n), home))
+        found.quotes.pop(n, None)
+        found.starts = {i: home if point == n else point for i, point in found.starts.items()}
+        order = [home if point == n else point for point in order]
+        for р in found.decisions:
+            if р.точка == n:
+                р.точка = home
+
+
+def subpoint(номер: int, at: float, заглавие: str) -> str:
+    return (f"Точка {номер}: [{format_timestamp(at)}] „{заглавие}“ е обявено като следваща точка, но после "
+            f"председателят се връща към точка {номер} — оставено е в нея. Ако е отделна точка, отделете я.")
+
+
 def _said(quote: str, text: str) -> bool:
     """Дали цитатът наистина е в текста — моделът може да смени отделна дума."""
     a, b = (re.findall(r"\w+", t.casefold()) for t in (quote, text))
     same = sum(m.size for m in SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks())
     return bool(a) and same >= 0.8 * len(a)
+
+
+def without_quote(номер: int, at: float) -> str:
+    return (f"Точка {номер}: [{format_timestamp(at)}] моделът започва нова точка, но в "
+            "записа не личи председателят да преминава към нея — проверете дали не е част от предишната.")
 
 
 def structure_parts(texts: dict[int, str]) -> list[list[int]]:
@@ -277,7 +318,8 @@ def find_structure(client: LlmClient, pieces: list[Turn], texts: dict[int, str],
         if result.добавени:
             user += "ТОЧКИ, ДОБАВЕНИ ДОСЕГА:\n" + "\n".join(f"{n}. {т}" for n, т in result.добавени.items()) + "\n\n"
         if chunk[0] != kept[0] and current is not None:
-            user += f"Това е продължение на записа. Преди него се обсъждаше точка {current}.\n\n"
+            title = result.добавени.get(current) or agenda[current - 1]
+            user += f"Това е продължение на записа. Преди него се обсъждаше точка {current} („{title}“).\n\n"
         user += "ЗАПИС:\n" + "\n".join(lines[i] for i in chunk)
         известни = {**dict.fromkeys(range(1, len(agenda) + 1)), **result.добавени}
         try:
@@ -294,6 +336,7 @@ def find_structure(client: LlmClient, pieces: list[Turn], texts: dict[int, str],
             if item.основание and _said(item.основание, near):
                 result.quotes.setdefault(item.точка, item.основание.strip())
         result.decisions += found.решения
+    _fold_subpoints(result)
     return result
 
 
@@ -396,10 +439,8 @@ def draft_verbatim(
     for n in добавени:
         # Записът често почва направо с първата точка — тогава няма какво да се обяви.
         if n in first and first[n] != kept[0] and not found.quotes.get(n):
-            warnings.append(
-                f"Точка {точки[n].номер}: [{format_timestamp(pieces[first[n]].start)}] моделът започва нова точка, но в "
-                "записа не личи председателят да преминава към нея — проверете дали не е част от предишната."
-            )
+            warnings.append(without_quote(точки[n].номер, pieces[first[n]].start))
+    warnings += [subpoint(точки[n].номер, pieces[i].start, title) for i, title, n in found.подточки]
     for точка, other, р in moved:
         warnings.append(
             f"Точка {точка.номер}: решението, гласувано около [{format_timestamp(pieces[р.откъс].start)}], моделът "

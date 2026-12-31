@@ -36,7 +36,7 @@ from sekretar.checks import check_protocol
 from sekretar.llm import LlmError
 from sekretar.llm.server import ModelServer
 from sekretar.protocol_docx import ДанниПротокол, Обхват, protocol_docx
-from sekretar.schema import ВидПротокол, Протокол
+from sekretar.schema import СТЕНОГРАФСКИ, ВидПротокол, Протокол
 from sekretar.style import restyle
 from sekretar.transcript import Transcript, format_timestamp
 
@@ -90,6 +90,10 @@ class ReviewedIn(BaseModel):
 class CheckedIn(BaseModel):
     warning: str
     done: bool
+
+
+class AgendaIn(BaseModel):
+    agenda: str
 
 
 class DraftIn(BaseModel):
@@ -234,6 +238,21 @@ class TraceOut(BaseModel):
 
 def _lines(text: str | None) -> list[str]:
     return [line.strip() for line in (text or "").splitlines() if line.strip()]
+
+
+def _agenda(text: str | None) -> list[str]:
+    """Точките от дневния ред. Подточка („2.1. …“) остава към точката си, номерът „2.“ отпада."""
+    points: list[str] = []
+    for line in _lines(text):
+        if points and re.match(r"\d+\.\d", line):
+            sub = re.search(r"\d+\.\d", points[-1])
+            points[-1] = (points[-1] + "; " if sub else points[-1].rstrip(".:") + ": ") + line.rstrip(";.")
+        else:
+            points.append(line)
+    numbered = [re.match(r"(\d+)[.)]\s+(?=\S)", p) for p in points]
+    if points and all(m and int(m[1]) == n for n, m in enumerate(numbered, start=1)):
+        points = [p[m.end():] for p, m in zip(points, numbered)]
+    return points
 
 
 def _names(names: list[str]) -> list[str]:
@@ -532,7 +551,7 @@ def create_app(
             raise HTTPException(404, f"Няма организация „{organization}“.")
         if not _DATE_RE.match(date):
             raise HTTPException(422, "Датата трябва да е във формат ГГГГ-ММ-ДД.")
-        points = _lines(agenda)
+        points = _agenda(agenda)
         transcript_data: dict[str, Any] | None = None
         if transcript is not None:
             try:
@@ -653,6 +672,34 @@ def create_app(
         if any(j.status in ("чака", "работи") for j in meeting.jobs):
             raise HTTPException(409, "Има незавършена задача за това заседание.")
         job = jobs.enqueue(session, meeting, jobs.ВТОРО_МНЕНИЕ)
+        session.commit()
+        return job
+
+    @app.put("/meetings/{meeting_id}/agenda", response_model=MeetingOut)
+    def save_agenda(meeting_id: int, body: AgendaIn, session: SessionDep) -> MeetingOut:
+        """Дневният ред, въведен след създаването. Готовият протокол не се променя."""
+        meeting = meeting_or_404(session, meeting_id)
+        if any(v.approved for v in meeting.versions):
+            raise HTTPException(409, "Протоколът е одобрен.")
+        if any(j.status in ("чака", "работи") for j in meeting.jobs):
+            raise HTTPException(409, "Има незавършена задача за това заседание.")
+        meeting.agenda = _agenda(body.agenda)
+        session.commit()
+        return _meeting_out(meeting)
+
+    @app.post("/meetings/{meeting_id}/points", response_model=JobOut, status_code=202)
+    def redo_points(meeting_id: int, session: SessionDep) -> db.Job:
+        """Определя точките наново — нова редакция със същите изказвания и решения."""
+        meeting = meeting_or_404(session, meeting_id)
+        if meeting.transcript is None or not meeting.versions:
+            raise HTTPException(409, "Точките се определят на готов протокол с транскрипт.")
+        if meeting.versions[-1].data.get("вид") != СТЕНОГРАФСКИ:
+            raise HTTPException(409, "Точките се определят наново само на стенографски протокол; за резюме направете нова чернова.")
+        if any(v.approved for v in meeting.versions):
+            raise HTTPException(409, "Протоколът е одобрен.")
+        if any(j.status in ("чака", "работи") for j in meeting.jobs):
+            raise HTTPException(409, "Има незавършена задача за това заседание.")
+        job = jobs.enqueue(session, meeting, jobs.ТОЧКИ)
         session.commit()
         return job
 

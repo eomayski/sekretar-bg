@@ -84,6 +84,16 @@ must be in Bulgarian.
      The „extra“ point is not invented: the chair does say „продължаваме със следващата точка“ there (1:53:04);
      in the official agenda it is a sub-item. For an added point the model quotes the words that announce it
      (`Точка.основание`); code keeps the quote only if it is in the transcript and warns when there is none.
+   - Points of a finished verbatim protocol can be found again (`sekretar/points.py`, 2026-12-31; button „Точки“, where the
+     agenda can also be entered after the meeting was created). The model only says where each point starts; code moves the
+     statements, decisions and the secretary's corrections under the new points, unchanged, in a new редакция.
+     Reason: without an agenda two drafts of ВАдвС 26.11.2026 had the same text (98 %) but different points: „Правни въпроси“
+     has many sub-items, each announced as „следващият въпрос“, and one draft left 4 of 5 decisions under wrong points. The prompt
+     now tells a point from a sub-item and knows „продължаваме с останалата част от точка втора“. An added point between two parts
+     of another point becomes its sub-item, with a warning (`verbatim._fold_subpoints`); points of the given agenda never do.
+     Measured with Qwen, one run each (temperature 0): both drafts 5 of 5 decisions under the right point, and with the agenda
+     the same points as in the official protocol; САС 19.07.2023 without its agenda 6 of 6 points, 9 of 9 decisions, nothing
+     extra. Takes 8–10 min for ~100 000 characters.
    - Second opinion (`sekretar/second_opinion.py`, 2026-12-29): for a verbatim protocol the „проверка с втори
      модел“ setting does not proofread the language; Gemma finds the points and decisions again from the raw
      transcript, without seeing the draft, and code lists only the differences (points, decisions, vote

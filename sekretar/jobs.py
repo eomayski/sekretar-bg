@@ -43,6 +43,7 @@ Handler = Callable[[Session, db.Meeting], None]
 ЧЕРНОВА = "чернова"
 КОРЕКЦИЯ = "корекция"
 ВТОРО_МНЕНИЕ = "второ мнение"
+ТОЧКИ = "определяне на точките"
 
 
 def _now() -> datetime:
@@ -83,7 +84,8 @@ def report_progress(fields: dict) -> None:
 # Токени (с мисленето) на знак от входа, докато няма завършена задача за сравнение:
 # точки 5–7 — ~31 000 токена за ~50 000 знака транскрипт.
 _TOKENS_PER_CHAR = {("чернова", РЕЗЮМЕ): 0.6, ("чернова", СТЕНОГРАФСКИ): 0.45,
-                    ("второ мнение", СТЕНОГРАФСКИ): 0.25, ("второ мнение", РЕЗЮМЕ): 0.25}
+                    ("второ мнение", СТЕНОГРАФСКИ): 0.25, ("второ мнение", РЕЗЮМЕ): 0.25,
+                    ("определяне на точките", СТЕНОГРАФСКИ): 0.15}
 
 
 class _Parts:
@@ -448,9 +450,40 @@ def second_opinion_meeting(session: Session, meeting: db.Meeting, client: LlmCli
     meeting.status = "за преглед"
 
 
+def redo_points_meeting(session: Session, meeting: db.Meeting, client: LlmClient | None = None) -> None:
+    """Определя наново само точките на стенографски протокол — в нова редакция.
+
+    Изказванията и решенията се преместват, без да се променят. Старите версии остават.
+    """
+    from sekretar.points import find_points, move_to_points
+
+    current = latest(meeting)
+    if current is None or current.data.get("вид") != СТЕНОГРАФСКИ:
+        raise ValueError("Точките се определят наново само на стенографски протокол.")
+    transcript = transcript_of(meeting)
+    glossary = glossary_terms(meeting)
+    _expect(session, ТОЧКИ, len(format_transcript(transcript)), СТЕНОГРАФСКИ)
+    client = client or _load_model(settings.load().draft_client())
+    parts = _Parts()
+    client.on_progress = parts
+    agenda = list(meeting.agenda)
+    found = find_points(client, Протокол.model_validate(current.data), transcript, agenda, glossary, parts.part)
+    session.expire_all()  # секретарят може да е записал, докато моделът мисли
+    current = latest(meeting)
+    протокол, warnings = move_to_points(Протокол.model_validate(current.data), found, transcript, agenda)
+    machine = machine_draft(meeting)
+    if machine is not None:  # разделените изказвания да не изглеждат като промени на секретаря
+        machine, _ = move_to_points(machine, found, transcript, agenda)
+    warnings += check_protocol(протокол, transcript, glossary=glossary, machine=machine)
+    checked = keep_checked(current.checked, warnings)
+    add_version(session, meeting, "редакция", протокол, warnings=warnings).checked = checked
+    meeting.status = "за преглед"
+
+
 HANDLERS: dict[str, Handler] = {
     ТРАНСКРИПЦИЯ: transcribe_meeting,
     ЧЕРНОВА: draft_meeting,
     КОРЕКЦИЯ: proofread_meeting,
     ВТОРО_МНЕНИЕ: second_opinion_meeting,
+    ТОЧКИ: redo_points_meeting,
 }

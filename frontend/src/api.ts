@@ -405,6 +405,8 @@ export const api = {
     ),
   deleteVersion: (id: number, version: number) =>
     request<Meeting>(`/meetings/${id}/protocol/${version}`, { method: 'DELETE' }),
+  saveAgenda: (id: number, agenda: string) => request<Meeting>(`/meetings/${id}/agenda`, json('PUT', { agenda })),
+  redoPoints: (id: number) => request<Job>(`/meetings/${id}/points`, { method: 'POST' }),
   secondOpinion: (id: number) => request<Job>(`/meetings/${id}/second-opinion`, { method: 'POST' }),
   restyleProtocol: (id: number, protocol: Протокол) =>
     request<Протокол>(`/meetings/${id}/protocol/restyle`, json('POST', protocol)),
