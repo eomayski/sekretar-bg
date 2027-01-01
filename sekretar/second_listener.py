@@ -19,7 +19,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-MODEL = "bgmasr-tiny-v1-int4.tzf"
+MODEL_NAME = re.compile(r"bgmasr-tiny-v(\d+)-int(\d+)\.tzf")
 VAD = "silero_vad.onnx"
 LIBRARY = "tinyasr.dll" if sys.platform == "win32" else "libtinyasr.so"
 # Звукът се чете на части: 8 часа наведнъж са ~2 GB памет.
@@ -32,20 +32,42 @@ def model_dir() -> Path:
     return Path(os.environ.get("SEKRETAR_SECOND_ASR_DIR", "bgmasr-tiny"))
 
 
+def version_of(name: str) -> tuple[int, int]:
+    """Версия и битове — по тях версиите се подреждат."""
+    found = MODEL_NAME.fullmatch(name)
+    return (int(found[1]), int(found[2])) if found else (0, 0)
+
+
+def models() -> list[str]:
+    """Изтеглените версии, най-новата е първа."""
+    return sorted((p.name for p in model_dir().glob("*.tzf") if MODEL_NAME.fullmatch(p.name)), key=version_of, reverse=True)
+
+
+def pick(chosen: str | None) -> str | None:
+    """Избраната версия, а без избор (или ако файлът вече го няма) — най-новата."""
+    have = models()
+    return chosen if chosen in have else next(iter(have), None)
+
+
+def has_library() -> bool:
+    return all((model_dir() / name).exists() for name in (VAD, LIBRARY))
+
+
 def available() -> bool:
-    return all((model_dir() / name).exists() for name in (MODEL, VAD, LIBRARY))
+    return has_library() and bool(models())
 
 
-def listen(path: str | Path, on_percent: Callable[[int], None] | None = None) -> list[dict[str, Any]]:
+def listen(path: str | Path, on_percent: Callable[[int], None] | None = None, model: str | None = None) -> list[dict[str, Any]]:
     """Думите (``word``, ``start``, ``end``), чути от втория модел.
 
     В отделен процес: при вътрешна грешка библиотеката спира целия процес.
     """
-    if not available():
+    name = pick(model)
+    if name is None or not has_library():
         raise RuntimeError(f"моделът bgmasr-tiny го няма в папка „{model_dir()}“")
     with tempfile.TemporaryDirectory() as folder:
         output, errors = Path(folder) / "words.json", Path(folder) / "errors.txt"
-        cmd = [sys.executable, "-X", "utf8", "-m", "sekretar.second_listener", str(path), str(output)]
+        cmd = [sys.executable, "-X", "utf8", "-m", "sekretar.second_listener", str(model_dir() / name), str(path), str(output)]
         with open(errors, "w", encoding="utf-8") as err:
             with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err, encoding="utf-8", errors="replace") as proc:
                 for line in proc.stdout or ():
@@ -55,6 +77,16 @@ def listen(path: str | Path, on_percent: Callable[[int], None] | None = None) ->
             message = errors.read_text(encoding="utf-8", errors="replace").strip()[-500:]
             raise RuntimeError(message or f"код {proc.returncode}")
         return json.loads(output.read_text(encoding="utf-8"))
+
+
+def check(model: Path) -> str | None:
+    """Чете ли библиотеката този файл: None или грешката. Форматът може да се смени с нова версия."""
+    cmd = [sys.executable, "-X", "utf8", "-m", "sekretar.second_listener", str(model)]
+    try:
+        done = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=60)
+    except subprocess.TimeoutExpired:
+        return "зареждането не завърши"
+    return None if done.returncode == 0 else (done.stderr.strip()[-500:] or f"код {done.returncode}")
 
 
 def _library(path: Path) -> C.CDLL:
@@ -73,7 +105,10 @@ def _library(path: Path) -> C.CDLL:
     return lib
 
 
-def _transcribe(path: str, on_percent: Callable[[int], None]) -> list[dict[str, Any]]:
+def _transcribe(model_path: str, path: str | None, on_percent: Callable[[int], None]) -> list[dict[str, Any]]:
+    """Без ``path`` само зарежда модела и му дава секунда тишина."""
+    import numpy as np
+
     from sekretar.transcribe import duration_of, load_audio
 
     folder = model_dir().resolve()
@@ -85,7 +120,7 @@ def _transcribe(path: str, on_percent: Callable[[int], None]) -> list[dict[str, 
             raise RuntimeError(error.value.decode(errors="replace"))
         return handle
 
-    model = ready(lib.tinyasr_load_file(str(folder / MODEL).encode(), str(folder / VAD).encode(), error, len(error)))
+    model = ready(lib.tinyasr_load_file(str(Path(model_path).resolve()).encode(), str(folder / VAD).encode(), error, len(error)))
     lib.tinyasr_set_threads(model, _THREADS)
     file = ready(lib.tinyasr_file_new(model, b"bg", 0, error, len(error)))
     words: list[dict[str, Any]] = []
@@ -95,6 +130,11 @@ def _transcribe(path: str, on_percent: Callable[[int], None]) -> list[dict[str, 
             words.extend({"word": w["text"].strip(), "start": round(w["start"], 2), "end": round(w["end"], 2)}
                          for w in json.loads(piece) if w["text"].strip())
 
+    if path is None:
+        silence = np.zeros(16_000, dtype=np.float32)
+        lib.tinyasr_file_push(file, silence.ctypes.data_as(C.POINTER(C.c_float)), len(silence))
+        lib.tinyasr_file_finish(file)
+        return []
     total, start, shown = duration_of(path), 0.0, -1
     while total - start > 0.1:
         audio = load_audio(path, start, _PART_S)
@@ -113,8 +153,11 @@ def _transcribe(path: str, on_percent: Callable[[int], None]) -> list[dict[str, 
 
 
 def main() -> int:
-    path, output = sys.argv[1:3]
-    words = _transcribe(path, lambda p: print(f"ПРОЦЕНТ {p}", flush=True))
+    if len(sys.argv) == 2:
+        _transcribe(sys.argv[1], None, lambda p: None)
+        return 0
+    model, path, output = sys.argv[1:4]
+    words = _transcribe(model, path, lambda p: print(f"ПРОЦЕНТ {p}", flush=True))
     Path(output).write_text(json.dumps(words, ensure_ascii=False), encoding="utf-8")
     return 0
 

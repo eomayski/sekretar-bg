@@ -19,10 +19,21 @@ uv pip install --python .venv -e ".[api,dev]"
 
 ```sh
 docker build --output bgmasr-tiny tools/tinyasr
-hf download monydochev/bgmasr-tiny bgmasr-tiny-v1-int4.tzf --local-dir bgmasr-tiny
+hf download monydochev/bgmasr-tiny bgmasr-tiny-v3-int8.tzf --local-dir bgmasr-tiny
 hf download TelegramMessenger/TinyASR models/silero_vad.onnx.gz --local-dir bgmasr-tiny
 python -c "import gzip; open('bgmasr-tiny/silero_vad.onnx', 'wb').write(gzip.open('bgmasr-tiny/models/silero_vad.onnx.gz').read())"
 ```
+
+Нови версии на bgmasr-tiny се проверяват и изтеглят от „Настройки“; старите остават, докато не ги изтриете оттам.
+Основният bgmasr съдържа и програма, затова се обновява на ръка, при спряно приложение. Първо запазете старата папка:
+
+```sh
+mv bgmasr bgmasr-old
+hf download monydochev/bgmasr --local-dir bgmasr
+uv pip install --python .venv "./bgmasr[speakers,lm]"
+```
+
+След това разпознайте познат запис и го сравнете с предишния резултат, преди да изтриете `bgmasr-old`.
 
 ## Пускане
 

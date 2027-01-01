@@ -178,6 +178,11 @@ must be in Bulgarian.
      10087 possible. Stenograf was tried first as the listener: its confirmations are more reliable (35 % of confirmed unsure
      words are missing from the protocol vs 46 %), but it drops parts of long numbers and needs 1.7 GB.
      No new number warnings on the two stored drafts; 84 of 216 unsure words in the excerpts are confirmed.
+   - Versions of the speech models (`sekretar/asr_models.py`, 2027-01-02, settings page): Hugging Face is asked only on a button. bgmasr-tiny is a data file:
+     downloaded, checked by SHA-256 and a trial load with our pinned TinyASR library, then chosen (`second_model`); old files stay for going back
+     until „Изтрий другите изтеглени“. every published version not on disk can be picked from a list,
+     newest 8-bit first (same speed here as 4-bit). The main bgmasr contains code that would run on this computer, so the app only says that it changed; updating is by hand (README).
+     v3 on the same 4 × 15 min of ВАдвС: words covered 77.8 % (4-bit) / 78.1 % (8-bit) against 77.1 % for v1, numbers 16 of 25 for all three.
    - KenLM invents number words from fragments („десет хи осемдесет и седем“ became
      10087 instead of 1087). `spoken.mark_unsure` prepares the draft input: if the same
      words are said elsewhere without the invented one, it is dropped; otherwise the number

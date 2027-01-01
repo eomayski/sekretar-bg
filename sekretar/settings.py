@@ -78,6 +78,8 @@ class Stored(BaseModel):
     asr_device: AsrDevice | None = None
     # Втори модел за реч проверява чутото (second_listener).
     second_listener: bool | None = None
+    # Файлът на избраната версия; None — най-новата изтеглена (asr_models).
+    second_model: str | None = None
     # Втора папка за резервните копия (външен диск).
     backup_dir: str | None = None
     # Избраната външна услуга и запазеното за всяка.
@@ -97,6 +99,7 @@ class Settings(BaseModel):
     asr_device: AsrDevice
     backend: str
     second_listener: bool = False
+    second_model: str | None = None
     backup_dir: str | None = None
     external_service: str | None = None
     external: dict[str, External] = {}
@@ -288,10 +291,15 @@ def load() -> Settings:
         asr_device=stored.asr_device or (env_device if env_device in get_args(AsrDevice) else "auto"),
         backend=os.environ.get("SEKRETAR_LLM_BACKEND", "openai").lower(),
         second_listener=bool(stored.second_listener),
+        second_model=stored.second_model,
         backup_dir=stored.backup_dir,
         external_service=stored.external_service if stored.external_service in SERVICES else None,
         external=stored.external,
     )
+
+
+def choose_second_model(name: str) -> None:
+    _write(_read().model_copy(update={"second_model": name}))
 
 
 def save(
@@ -322,5 +330,5 @@ def save(
     _write(Stored(base_url=base_url, api_key=api_key or None, draft_model=draft_model,
                   proofread_model=proofread_model, proofread=proofread, asr_device=asr_device,
                   second_listener=listened if second_listener is None else second_listener,
-                  backup_dir=chosen, **external))
+                  second_model=_read().second_model, backup_dir=chosen, **external))
     return load()

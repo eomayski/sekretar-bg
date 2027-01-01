@@ -84,7 +84,7 @@ def test_чува_се_веднъж(meeting, monkeypatch) -> None:
     session, m = meeting
     calls: list[str] = []
 
-    def listen(path, on_percent=None):
+    def listen(path, on_percent=None, model=None):
         calls.append(path)
         return [{"word": "кисьова", "start": 1.0, "end": 1.5}]
 

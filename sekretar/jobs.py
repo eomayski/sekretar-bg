@@ -398,7 +398,7 @@ def _listen_again(session: Session, meeting: db.Meeting) -> list[str]:
 
     percent(0)
     try:
-        words = second_listener.listen(meeting.recording_path, percent)
+        words = second_listener.listen(meeting.recording_path, percent, settings.load().second_model)
     except Exception as exc:  # noqa: BLE001 — показва се на секретаря
         log.warning("Вторият модел за реч не успя: %s", exc)
         return [f"Чутото не е сравнено с втория модел за реч: {str(exc)[-200:]}."]

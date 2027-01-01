@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { AsrModels } from './AsrModels'
 import { BackupStatus } from './BackupStatus'
 import { api, ASR_DEVICES, type AsrDevice, type ExternalService, type ServerModel, type Settings } from './api'
 
@@ -263,6 +264,7 @@ export function SettingsPage() {
             Преди черновата записът се чува още веднъж — 2–3 минути за час запис, без видеокартата. Числата, чути
             различно, се показват за проверка, а несигурните думи, които и той е чул така, не се показват.
           </span>
+          <AsrModels />
         </section>
 
         <section className="card form">

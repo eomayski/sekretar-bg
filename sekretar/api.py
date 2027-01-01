@@ -31,7 +31,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
 
-from sekretar import attendance, backup, db, export, jobs, recovery, settings, speaker_hints, voice_samples
+from sekretar import asr_models, attendance, backup, db, export, jobs, recovery, settings, speaker_hints, voice_samples
 from sekretar.checks import check_protocol
 from sekretar.llm import LlmError
 from sekretar.llm.server import ModelServer
@@ -391,6 +391,37 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         return SettingsOut.model_validate(saved, from_attributes=True)
+
+    @app.get("/asr-models", response_model=asr_models.Installed)
+    def asr_installed() -> asr_models.Installed:
+        current_settings()
+        return asr_models.installed()
+
+    @app.get("/asr-models/published", response_model=asr_models.Published)
+    def asr_published() -> asr_models.Published:
+        """Пита Hugging Face за нови версии — само когато потребителят поиска."""
+        try:
+            return asr_models.published()
+        except ValueError as exc:
+            raise HTTPException(502, str(exc)) from exc
+
+    @app.put("/asr-models/{name}", response_model=asr_models.Installed)
+    def choose_asr_model(name: str) -> asr_models.Installed:
+        """Изтегля (ако я няма) и избира версия на втория модел за реч."""
+        current_settings()
+        try:
+            return asr_models.choose(name)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @app.delete("/asr-models", response_model=asr_models.Installed)
+    def remove_asr_models(keep: str) -> asr_models.Installed:
+        """Изтрива изтеглените версии освен избраната."""
+        current_settings()
+        try:
+            return asr_models.remove_others(keep)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
 
     @app.get("/backup", response_model=BackupOut)
     def get_backup() -> BackupOut:

@@ -352,6 +352,30 @@ export interface SpeakerChanges {
   without_voice: string[]
 }
 
+/** Версия на втория модел за реч (bgmasr-tiny). */
+export interface AsrModel {
+  name: string
+  version: number
+  bits: number
+  size: number
+}
+
+export interface AsrInstalled {
+  ready: boolean
+  chosen: string | null
+  models: AsrModel[]
+}
+
+export interface AsrPublished {
+  /** Последната версия е по-нова от изтеглените. */
+  newer: boolean
+  /** Публикуваните версии, които не са изтеглени; най-новата е първа. */
+  files: AsrModel[]
+  /** Променените файлове на основния bgmasr; null — не може да се сравни. */
+  main_changed: string[] | null
+  main_date: string
+}
+
 export class ApiError extends Error {
   status: number
   constructor(message: string, status: number) {
@@ -413,6 +437,10 @@ export const api = {
   resetDatabase: () => request<Done>('/recovery/reset', json('POST', { confirm: 'нулирай' })),
   settings: () => request<Settings>('/settings'),
   saveSettings: (settings: SettingsIn) => request<Settings>('/settings', json('PUT', settings)),
+  asrModels: () => request<AsrInstalled>('/asr-models'),
+  asrPublished: () => request<AsrPublished>('/asr-models/published'),
+  chooseAsrModel: (name: string) => request<AsrInstalled>(`/asr-models/${name}`, { method: 'PUT' }),
+  removeOtherAsrModels: (keep: string) => request<AsrInstalled>(`/asr-models?keep=${keep}`, { method: 'DELETE' }),
   backup: () => request<Backup>('/backup'),
   makeBackup: (newDisk: boolean) => request<Backup>(`/backup?new_disk=${newDisk}`, { method: 'POST' }),
   copies: () => request<BackupCopy[]>('/backup/copies'),
