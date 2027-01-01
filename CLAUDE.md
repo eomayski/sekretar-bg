@@ -277,6 +277,14 @@ must be in Bulgarian.
    - A separate, later **anonymization step (AI)** produces the public version, where
      people outside the body are reduced to initials ("Н.Т.", "И.Я."), as in the
      organization's published protocols. Do not anonymize in the drafting prompt.
+   - Built 2027-01-02 in code, not with a model (`sekretar/public_version.py`; „за публикуване“ in the download dialog):
+     the program abbreviates everybody who is not a member, present, absent or a signer, and the secretary only switches it
+     off per name (user's idea: a doubt then costs extra initials, not a published name). Choices are in `public_names`
+     of the meeting or, for all meetings, of the organization. It is applied at download; the stored protocol never changes. ЕГН, mobile
+     phones and e-mails are removed. Names are found by first names, surname endings, titles („адв.“) and speaker labels; capitalized words
+     that do not look like names stay and are listed apart, where one can be abbreviated, and a missed name can be typed in.
+     A lone surname shared with a member stays. On the two official texts of ВАдвС (№ 17, № 24) one person was missed
+     („Гийомар“, a lone foreign surname; it is in the second list). An organization without a members list gets a warning: its members would be abbreviated.
    - Developers only have access to the **anonymized** protocols. Eval facts must not
      depend on full names of people outside the body (the reference has only initials).
 

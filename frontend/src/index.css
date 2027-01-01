@@ -255,6 +255,15 @@ button.edit-para:hover:not(:disabled) { color: var(--accent); }
 .compare { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
 .compare th, .compare td { text-align: left; padding: 0.3rem 0.5rem 0.3rem 0; border-bottom: 1px solid var(--line); }
 .dialog.export { width: 34rem; max-width: 95vw; }
+.dialog .kind { border: 1px solid var(--line); border-radius: 6px; margin: 0.8rem 0; padding: 0.4rem 0.8rem; }
+.dialog .kind label { display: flex; gap: 0.4rem; align-items: baseline; padding: 0.15rem 0; }
+.dialog .kind input, .public-names li input { width: auto; flex: none; margin: 0; }
+.public-names ul { list-style: none; margin: 0.4rem 0; padding: 0; max-height: 16rem; overflow-y: auto; }
+.public-names li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 1rem; padding: 0.15rem 0.3rem 0.15rem 0; }
+.public-names li label { display: flex; gap: 0.4rem; align-items: baseline; }
+.public-names li p { flex-basis: 100%; margin: 0 0 0 1.4rem; }
+.public-names .row { display: flex; gap: 0.5rem; margin-top: 0.5rem; }
+.public-names .row input { flex: 1; }
 .dialog::backdrop { background: rgb(0 0 0 / 0.35); }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.8rem; }
 

@@ -56,6 +56,8 @@ class Organization(Base):
     members: Mapped[list[Any] | None] = mapped_column(default=None)
     # „резюме“ или „стенографски“; None — резюме (организации отпреди избора).
     protocol_kind: Mapped[str | None] = mapped_column(String(16), default=None)
+    # Версията за публикуване: име → „пълно“/„съкрати“ за всички заседания.
+    public_names: Mapped[dict[str, Any] | None] = mapped_column(default=None)
 
     meetings: Mapped[list[Meeting]] = relationship(back_populates="organization")
 
@@ -77,6 +79,8 @@ class Meeting(Base):
     options: Mapped[dict[str, Any] | None] = mapped_column(default=None)
     # За изтегления протокол: номер, часове, кой подписва (protocol_docx.ДанниПротокол).
     details: Mapped[dict[str, Any] | None] = mapped_column(default=None)
+    # Като Organization.public_names, но само за това заседание.
+    public_names: Mapped[dict[str, Any] | None] = mapped_column(default=None)
     created_at: Mapped[datetime] = mapped_column(default=_now)
 
     organization: Mapped[Organization] = relationship(back_populates="meetings")

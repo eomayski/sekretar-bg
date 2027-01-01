@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, protocolDownloadUrl, type Meeting, type ДанниПротокол } from './api'
+import { PublicNames } from './PublicNames'
 
 /** Изтегляне на протокола в Word и данните, които ги няма в записа. */
 export function ExportDialog({ meeting, version, approved, unsaved, unchecked, names, onClose, onSaved }: {
@@ -16,6 +17,7 @@ export function ExportDialog({ meeting, version, approved, unsaved, unchecked, n
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [details, setDetails] = useState(meeting.details)
+  const [forPublic, setForPublic] = useState(false)
   const [working, setWorking] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -26,7 +28,7 @@ export function ExportDialog({ meeting, version, approved, unsaved, unchecked, n
     setError(null)
     try {
       onSaved(await api.saveDetails(meeting.id, details))
-      window.location.assign(protocolDownloadUrl(meeting.id, version, scope))
+      window.location.assign(protocolDownloadUrl(meeting.id, version, scope, forPublic))
     } catch (e) {
       setError((e as Error).message)
     } finally {
@@ -64,10 +66,22 @@ export function ExportDialog({ meeting, version, approved, unsaved, unchecked, n
         </div>
         <datalist id="export-names">{names.map((n) => <option key={n} value={n} />)}</datalist>
       </div>
+      <fieldset className="kind">
+        <legend>За какво е файлът</legend>
+        <label>
+          <input type="radio" name="export-kind" checked={!forPublic} onChange={() => setForPublic(false)} />
+          за вътрешна употреба — с пълните имена
+        </label>
+        <label>
+          <input type="radio" name="export-kind" checked={forPublic} onChange={() => setForPublic(true)} />
+          за публикуване — хората извън органа с инициали
+        </label>
+      </fieldset>
+      {forPublic && <PublicNames meeting={meeting} version={version} />}
       <p className="hint small">
         {!approved && 'Протоколът не е одобрен — във файла ще пише „ПРОЕКТ“. '}
         {unchecked > 0 && `Остават ${unchecked} непроверени места. `}
-        Имената са пълни: файлът е за вътрешна употреба, не за публикуване.
+        {!forPublic && 'Имената са пълни: този файл не е за публикуване.'}
       </p>
       {unsaved && <p className="error">Има незапазени промени. Запазете ги първо — във файла влиза само записаното.</p>}
       {error && <p className="error">{error}</p>}

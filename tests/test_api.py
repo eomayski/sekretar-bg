@@ -373,3 +373,33 @@ def test_изтегляне_на_протокола(env) -> None:
     assert response.status_code == 200 and response.content[:2] == b"PK"
     assert unquote(response.headers["content-disposition"]).endswith(f"протокол-20-а-{meeting['date']}-решения-проект.docx")
     assert client.get(f"{url}/protocol/download", params={"scope": "друго"}).status_code == 422
+
+
+def test_версия_за_публикуване(env) -> None:
+    import io
+
+    from docx import Document
+
+    client, factory = env
+    meeting = _upload(client)
+    url = f"/meetings/{meeting['id']}/protocol"
+    data = json.loads(_протокол("Дойде Румен Петков от съда."))
+    with factory() as session:
+        session.add(db.ProtocolVersion(meeting_id=meeting["id"], version=1, kind="редакция", data=data, warnings=[]))
+        session.commit()
+
+    def text(query: str) -> str:
+        reply = client.get(f"{url}/download{query}")
+        assert reply.status_code == 200
+        return "\n".join(p.text for p in Document(io.BytesIO(reply.content)).paragraphs)
+
+    assert "Дойде Румен Петков" in text("") and "Дойде Р.П. от съда" in text("?public=true")
+    row = next(r for r in client.get(f"{url}/names").json() if r["име"] == "Румен Петков")
+    assert row["става"] == "Р.П." and row["съкратено"] and row["избор"] is None
+    for always, where in ((False, "заседание"), (True, "организация")):
+        rows = client.put(f"{url}/names", json={"име": "Румен Петков", "избор": "пълно", "винаги": always}).json()
+        assert next(r for r in rows if r["име"] == "Румен Петков")["избор"] == where
+        assert "Дойде Румен Петков" in text("?public=true")
+    client.put(f"{url}/names", json={"име": "Румен Петков", "избор": None})
+    assert "Дойде Р.П." in text("?public=true")
+    assert "Румен Петков" in json.dumps(client.get(url).json()["protocol"], ensure_ascii=False)

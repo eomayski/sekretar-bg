@@ -26,7 +26,7 @@ import httpx
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
@@ -36,6 +36,8 @@ from sekretar.checks import check_protocol
 from sekretar.llm import LlmError
 from sekretar.llm.server import ModelServer
 from sekretar.protocol_docx import ДанниПротокол, Обхват, protocol_docx
+from sekretar.public_version import Избор as ИзборИме
+from sekretar.public_version import Име, Имена
 from sekretar.redo_speakers import Избор, Промяна
 from sekretar.schema import СТЕНОГРАФСКИ, ВидПротокол, Протокол
 from sekretar.style import restyle
@@ -181,6 +183,14 @@ class BackupOut(BaseModel):
 class ModelOut(BaseModel):
     id: str
     loaded: bool | None = None
+
+
+class PublicNameIn(BaseModel):
+    """Как излиза едно име във версията за публикуване."""
+
+    име: str = Field(max_length=200)
+    избор: ИзборИме | None
+    винаги: bool = False
 
 
 class MeetingOut(BaseModel):
@@ -866,19 +876,56 @@ def create_app(
         session.commit()
         return body
 
-    @app.get("/meetings/{meeting_id}/protocol/download")
-    def download_protocol(meeting_id: int, session: SessionDep, version: int | None = None,
-                          scope: Обхват = "пълен") -> Response:
-        """Записаната версия като Word: ``?scope=пълен|решения``. Неодобрената е с надпис „ПРОЕКТ“."""
-        meeting = meeting_or_404(session, meeting_id)
+    def _public(meeting: db.Meeting, protocol: Протокол) -> Имена:
+        details = ДанниПротокол.model_validate(meeting.details or {})
+        full = [*(meeting.organization.members or []), *protocol.присъстващи, *protocol.отсъстващи,
+                details.председател, details.секретар]
+        return Имена(protocol, full, meeting.public_names, meeting.organization.public_names)
+
+    def _chosen_version(meeting: db.Meeting, version: int | None) -> db.ProtocolVersion:
         found = [v for v in meeting.versions if version is None or v.version == version]
         if not found:
             raise HTTPException(404, "Няма такава версия на протокола.")
-        chosen = found[-1]
+        return found[-1]
+
+    @app.get("/meetings/{meeting_id}/protocol/names", response_model=list[Име])
+    def public_names(meeting_id: int, session: SessionDep, version: int | None = None) -> list[Име]:
+        """Имената извън органа и как излизат във версията за публикуване."""
+        meeting = meeting_or_404(session, meeting_id)
+        return _public(meeting, Протокол.model_validate(_chosen_version(meeting, version).data)).списък()
+
+    @app.put("/meetings/{meeting_id}/protocol/names", response_model=list[Име])
+    def choose_public_name(meeting_id: int, body: PublicNameIn, session: SessionDep, version: int | None = None) -> list[Име]:
+        """Изборът за едно име: за това заседание или за всички; ``избор=null`` връща по подразбиране."""
+        meeting = meeting_or_404(session, meeting_id)
+        name = " ".join(body.име.split())
+        if not name:
+            raise HTTPException(422, "Въведете име.")
+        for owner, mine in ((meeting, not body.винаги), (meeting.organization, body.винаги)):
+            # Нов речник: промяна вътре в стария не се записва.
+            choices = {k: v for k, v in (owner.public_names or {}).items() if k != name}
+            if mine and body.избор:
+                choices[name] = body.избор
+            owner.public_names = choices or None
+        session.commit()
+        return public_names(meeting_id, session, version)
+
+    @app.get("/meetings/{meeting_id}/protocol/download")
+    def download_protocol(meeting_id: int, session: SessionDep, version: int | None = None,
+                          scope: Обхват = "пълен", public: bool = False) -> Response:
+        """Записаната версия като Word: ``?scope=пълен|решения``. Неодобрената е с надпис „ПРОЕКТ“.
+
+        С ``?public=true`` хората извън органа са с инициали; записаното не се променя.
+        """
+        meeting = meeting_or_404(session, meeting_id)
+        chosen = _chosen_version(meeting, version)
         details = ДанниПротокол.model_validate(meeting.details or {})
-        content = protocol_docx(Протокол.model_validate(chosen.data), details, scope, chosen.approved)
+        protocol = Протокол.model_validate(chosen.data)
+        if public:
+            protocol = _public(meeting, protocol).приложи()
+        content = protocol_docx(protocol, details, scope, chosen.approved)
         name = "протокол" + (f"-{re.sub(r'[^0-9A-Za-zА-Яа-я]+', '-', details.номер)}" if details.номер else "")
-        filename = f"{name}-{meeting.date}{'-решения' if scope == 'решения' else ''}{'' if chosen.approved else '-проект'}.docx"
+        filename = f"{name}-{meeting.date}{'-решения' if scope == 'решения' else ''}{'-за-публикуване' if public else ''}{'' if chosen.approved else '-проект'}.docx"
         return Response(content, media_type=export.FORMATS["docx"], headers={
             "Content-Disposition": f"attachment; filename=\"protocol-{meeting.date}.docx\"; "
                                    f"filename*=UTF-8''{quote(filename)}",

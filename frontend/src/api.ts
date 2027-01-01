@@ -489,6 +489,9 @@ export const api = {
     request<Протокол>(`/meetings/${id}/protocol/restyle`, json('POST', protocol)),
   saveDetails: (id: number, details: ДанниПротокол) =>
     request<ДанниПротокол>(`/meetings/${id}/details`, json('PUT', details)),
+  publicNames: (id: number, version: number) => request<Име[]>(`/meetings/${id}/protocol/names?version=${version}`),
+  choosePublicName: (id: number, version: number, choice: { име: string; избор: 'пълно' | 'съкрати' | null; винаги: boolean }) =>
+    request<Име[]>(`/meetings/${id}/protocol/names?version=${version}`, json('PUT', choice)),
   approve: (id: number, version: number) =>
     request<Version>(`/meetings/${id}/protocol/${version}/approve`, { method: 'POST' }),
   markReviewed: (id: number, version: number, index: number, done: boolean) =>
@@ -500,9 +503,21 @@ export const api = {
   retry: (jobId: number) => request<Job>(`/jobs/${jobId}/retry`, { method: 'POST' }),
 }
 
+/** Ред от списъка за версията за публикуване (sekretar/public_version.py). */
+export type Име = {
+  име: string
+  става: string
+  вид: 'име' | 'данни' | 'дума'
+  съкратено: boolean
+  избор: 'заседание' | 'организация' | null
+  брой: number
+  пример: string
+  съименник: boolean
+}
+
 export const recordingUrl = (id: number) => `/api/meetings/${id}/recording`
-export const protocolDownloadUrl = (id: number, version: number, scope: 'пълен' | 'решения') =>
-  `/api/meetings/${id}/protocol/download?version=${version}&scope=${encodeURIComponent(scope)}`
+export const protocolDownloadUrl = (id: number, version: number, scope: 'пълен' | 'решения', forPublic: boolean) =>
+  `/api/meetings/${id}/protocol/download?version=${version}&scope=${encodeURIComponent(scope)}${forPublic ? '&public=true' : ''}`
 export const transcriptDownloadUrl = (id: number, format: 'docx' | 'txt' | 'srt') =>
   `/api/meetings/${id}/transcript/download?format=${format}`
 
