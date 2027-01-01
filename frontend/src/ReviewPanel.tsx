@@ -141,7 +141,9 @@ export function ReviewPanel({ marks, onGo, view, onView, protocol, review, warni
         <h2>Езикова корекция ({language.length})</h2>
         {language.length === 0 && <p className="muted">Няма корекция за тази чернова.</p>}
         {language.map(({ item, index: i }) => {
-          const current = textField(protocol, item.id)
+          const found = textField(protocol, item.id)
+          // Корекцията сочи изказването по номер. След делене, сливане или поправка там вече е друг текст — не се заменя.
+          const current = item.id.includes('.изказване') && found !== item.преди && found !== item.след ? null : found
           const seconds = item.час ? parseTime(item.час) : null
           const showsAfter = current === item.след
           return (

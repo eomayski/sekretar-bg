@@ -54,8 +54,10 @@ def test_speech_skips_music_and_is_taken_from_the_whole_turn() -> None:
 
 def test_only_confident_differences_are_offered() -> None:
     t = _transcript((А, 0, 5, "едно"), (Б, 5, 9, "две"), (А, 9, 12, "три"), (А, 12, 15, " "))
-    results = [{"начало": s, "име": n, "прилика": 0.7} for s, n in ((0, А), (5, А), (9, None), (12, Б))]
+    results = [{"начало": s, "край": k, "име": n, "прилика": 0.7} for s, k, n in ((0, 5, А), (5, 9, А), (9, 12, None), (12, 15, Б))]
     assert [(c.начало, c.сега, c.предложено) for c in changes(t, results)] == [(5, Б, А)]
+    t.turns[1].end = 7  # разделено след сравнението
+    assert changes(t, results) == []
 
 
 def test_statement_follows_its_turns() -> None:
@@ -93,7 +95,7 @@ def test_from_request_to_new_edit(env, monkeypatch, tmp_path) -> None:  # noqa: 
     assert client.get(f"{url}/changes").json() == {"ready": False, "changes": [], "without_voice": [А, Б]}
     assert client.post(f"{url}/identify").status_code == 202
     monkeypatch.setattr(jobs, "compare_apart", lambda *a: [
-        {"начало": 0.0, "име": None, "прилика": 0.2}, {"начало": 5.0, "име": В, "прилика": 0.7}])
+        {"начало": 0.0, "край": 5.0, "име": None, "прилика": 0.2}, {"начало": 5.0, "край": 9.0, "име": В, "прилика": 0.7}])
     assert jobs.run_once(factory, jobs.HANDLERS)
     found = client.get(f"{url}/changes").json()
     assert found["ready"] and [(c["сега"], c["предложено"]) for c in found["changes"]] == [(Б, В)]

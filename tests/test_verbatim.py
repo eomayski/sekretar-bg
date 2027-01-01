@@ -223,3 +223,20 @@ def test_speaker_name_copied_by_the_model_is_removed():
 def test_wording_ignores_respelling_and_numbers():
     t = _transcript(("А", "адвокат ивагурова поиска хиляда осем стотин и педесет евро"))
     assert check_wording(_protocol("Адвокат Ива Згурова поиска 1850 евро."), t) == []
+
+
+def test_wording_still_checks_statements_the_secretary_split_or_merged():
+    t = _transcript(("А", СКАЗАНО))
+    text = "До влизането в сила на наредбата прилагаме старите критерии."
+    whole = _protocol(text)
+
+    def rows(*statements):
+        p = _protocol("")
+        p.точки[0].изказвания = [Изказване(час=ч, говорител="А", резюме=т) for ч, т in statements]
+        return p
+
+    split = rows(("00:00", "До влизането в сила"), ("00:02", "на наредбата прилагаме старите критерии."))
+    assert any("„сила“" in w for w in check_wording(split, t, machine=whole))
+    assert any("„сила“" in w for w in check_wording(whole, t, machine=split))  # слети
+    # Само съкратено изказване е редакция на секретаря, не деление.
+    assert check_wording(rows(("00:00", "До влизането в сила")), t, machine=whole) == []

@@ -135,7 +135,8 @@ def changes(transcript: Transcript, results: list[dict[str, Any]]) -> list[Пр�
     result = []
     for turn in transcript.turns:
         r = found.get(turn.start)
-        if r and turn.text.strip() and r["име"] and r["име"] != turn.speaker:
+        # Разделено или слято след сравнението изказване не е същото — за него резултатът не важи.
+        if r and abs(r["край"] - turn.end) < 0.01 and turn.text.strip() and r["име"] and r["име"] != turn.speaker:
             result.append(Промяна(начало=turn.start, край=turn.end, сега=turn.speaker, предложено=r["име"],
                                   прилика=r["прилика"], текст=turn.text[:200], гласове=r.get("гласове") or []))
     return result

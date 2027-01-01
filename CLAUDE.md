@@ -247,6 +247,11 @@ must be in Bulgarian.
 6. **Human editing UI**:
    - Audio player + synchronized transcript (timestamps from bgmasr `words[]`); click a
      word → replay from that point.
+   - Splitting and merging (2027-01-02, `transcriptEdit.ts`, `protocol.ts`): in the transcript ✎ → „Раздели тук“ at the cursor, a click on a name changes the
+     speaker of that turn only; in the protocol „раздели“ / „слей нагоре“. The two are separate edits. In a verbatim protocol the time of the second part
+     is found from the words around the cut (`align.splitTime`) and its speaker is taken from the transcript if somebody else already speaks there;
+     not found → empty time. Checked by merging and splitting neighbouring statements of real drafts: within 2 s for 401 of 429 and 108 of 110.
+     In a summary it was often wrong (7 of 41), so the time is left empty there. Split or merged text still counts as the model's (`checks._untouched`).
    - Protocol editor (form per agenda item, backed by the JSON schema).
    - Workflow: transcript → LLM draft → edit → approve → export.
 7. **Eval harness** — script that runs N real meetings × M LLM models and produces a

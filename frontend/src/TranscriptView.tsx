@@ -35,14 +35,35 @@ interface Editing {
 
 export type EditWords = (turn: number, from: number, to: number, text: string) => void
 
-function ParagraphEditor({ text, onDone, onCancel }: { text: string; onDone: (t: string) => void; onCancel: () => void }) {
+/** Поправки на цели изказвания; при делене ``at`` е номерът на думата в ``text``. */
+export interface EditTurns {
+  split: (turn: number, from: number, to: number, text: string, at: number) => void
+  merge: (turn: number) => void
+  speaker: (turn: number, name: string) => void
+}
+
+const countWords = (text: string) => text.split(/\s+/).filter(Boolean).length
+
+function ParagraphEditor({ text, first, onDone, onSplit, onCancel }: {
+  text: string
+  /** Първият абзац: пред първата му дума няма какво да се отдели. */
+  first: boolean
+  onDone: (t: string) => void
+  onSplit: (t: string, at: number) => void
+  onCancel: () => void
+}) {
   const [value, setValue] = useState(text)
+  const [caret, setCaret] = useState(0)
+  // Курсор в средата на дума дели пред нея.
+  const at = countWords(value.slice(0, caret).replace(/\S+$/, ''))
+  const canSplit = at < countWords(value) && (at > 0 || !first)
   return (
     <div className="para-edit">
       <textarea
         autoFocus
         value={value}
-        onChange={(e) => setValue(e.target.value)}
+        onChange={(e) => { setValue(e.target.value); setCaret(e.target.selectionStart) }}
+        onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
         onKeyDown={(e) => {
           if (e.key === 'Escape') onCancel()
           if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) onDone(value)
@@ -50,10 +71,36 @@ function ParagraphEditor({ text, onDone, onCancel }: { text: string; onDone: (t:
       />
       <div className="para-edit-actions">
         <button className="primary" onClick={() => onDone(value)}>Готово</button>
+        <button onMouseDown={(e) => e.preventDefault()} onClick={() => onSplit(value, at)} disabled={!canSplit}
+          title="Поставете курсора пред първата дума на другия говорител">
+          Раздели тук
+        </button>
         <button onClick={onCancel}>Отказ</button>
         <span className="muted small">Ctrl+Enter · Esc. Времената на думите се запазват.</span>
       </div>
     </div>
+  )
+}
+
+/** Име на говорител: щракване — поправка само за това изказване. */
+function SpeakerEditor({ name, onDone }: { name: string; onDone: (name: string | null) => void }) {
+  const [value, setValue] = useState('')
+  const done = () => onDone(value.trim() || null)
+  return (
+    <input
+      autoFocus
+      className="speaker-edit"
+      list="names"
+      value={value}
+      placeholder={name}
+      aria-label="Говорител на това изказване"
+      onChange={(e) => setValue(e.target.value)}
+      onBlur={done}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') done()
+        if (e.key === 'Escape') onDone(null)
+      }}
+    />
   )
 }
 
@@ -70,15 +117,23 @@ interface TurnProps {
   onSeek: (seconds: number) => void
   onStartEdit: (e: Editing | null) => void
   onEdit: EditWords
+  turns: EditTurns
+  naming: boolean
+  onName: (turn: number | null) => void
 }
 
 // memo: при всяко опресняване на часа се прерисува само текущото изказване.
 const TurnView = memo(function TurnView(props: TurnProps) {
-  const { index, turn, words, offset, activeWord, focusWord, active, editing, readOnly, onSeek, onStartEdit, onEdit } = props
+  const { index, turn, words, offset, activeWord, focusWord, active, editing, readOnly, onSeek, onStartEdit, onEdit, turns, naming, onName } = props
   const unknown = isUnknownVoice(turn.speaker)
   const finish = (from: number, to: number) => (text: string) => {
     onEdit(index, from, to, text)
     onStartEdit(null)
+  }
+  const split = (from: number, to: number) => (text: string, at: number) => {
+    turns.split(index, from, to, text, at)
+    onStartEdit(null)
+    onName(index + 1)
   }
   const edit = (from: number, to: number) => !readOnly && onStartEdit({ turn: index, from, to })
 
@@ -88,13 +143,28 @@ const TurnView = memo(function TurnView(props: TurnProps) {
         <button className="time" onClick={() => onSeek(turn.start)} title="Пусни оттук">
           {formatTime(turn.start)}
         </button>
-        <span className={`speaker${unknown ? ' unknown' : ''}`} title={unknown ? 'Неразпознат глас' : undefined}>
-          {turn.speaker}
-        </span>
+        {naming ? (
+          <SpeakerEditor name={turn.speaker} onDone={(name) => {
+            if (name && name !== turn.speaker) turns.speaker(index, name)
+            onName(null)
+          }} />
+        ) : readOnly ? (
+          <span className={`speaker${unknown ? ' unknown' : ''}`}>{turn.speaker}</span>
+        ) : (
+          <button className={`speaker${unknown ? ' unknown' : ''}`} onClick={() => onName(index)}
+            title={`${unknown ? 'Неразпознат глас. ' : ''}Смени говорителя само на това изказване`}>
+            {turn.speaker}
+          </button>
+        )}
+        {!readOnly && index > 0 && (
+          <button className="time merge" onClick={() => turns.merge(index)} title="Остава говорителят на предишното изказване">
+            слей с предишното
+          </button>
+        )}
       </div>
       {words.length === 0 ? (
         editing ? (
-          <ParagraphEditor text={turn.text} onDone={finish(0, 0)} onCancel={() => onStartEdit(null)} />
+          <ParagraphEditor text={turn.text} first onDone={finish(0, 0)} onSplit={split(0, 0)} onCancel={() => onStartEdit(null)} />
         ) : (
           <p className="turn-text" onDoubleClick={() => edit(0, 0)}>
             {turn.text}
@@ -107,7 +177,9 @@ const TurnView = memo(function TurnView(props: TurnProps) {
             <ParagraphEditor
               key={from}
               text={words.slice(from, to).map((w) => w.word).join(' ')}
+              first={from === 0}
               onDone={finish(from, to)}
+              onSplit={split(from, to)}
               onCancel={() => onStartEdit(null)}
             />
           ) : (
@@ -162,21 +234,24 @@ interface Props {
   readOnly: boolean
   onSeek: (seconds: number) => void
   onEdit: EditWords
+  turns: EditTurns
   /** Секретарят е маркирал текст — часът на началото му. */
   onSelectTime: (seconds: number) => void
 }
 
-export function TranscriptView({ transcript, currentTime, follow, focusWord, readOnly, onSeek, onEdit, onSelectTime }: Props) {
+export function TranscriptView({ transcript, currentTime, follow, focusWord, readOnly, onSeek, onEdit, turns, onSelectTime }: Props) {
   const ranges = useMemo(() => turnRanges(transcript), [transcript])
   const words = useMemo(() => ranges.map(([s, e]) => transcript.words.slice(s, e)), [ranges, transcript])
   const [editing, setEditing] = useState<Editing | null>(null)
+  // Изказването, на което се сменя говорителят.
+  const [naming, setNaming] = useState<number | null>(null)
   const activeTurn = lastStarted(transcript.turns, currentTime)
   const activeWord = activeTurn >= 0 ? lastStarted(words[activeTurn], currentTime) : -1
   const container = useRef<HTMLDivElement>(null)
 
   // Следване на записа: текущата дума се държи във видимата част.
   useEffect(() => {
-    if (!follow || editing || !container.current) return
+    if (!follow || editing || naming !== null || !container.current) return
     const element = container.current.querySelector('.w.now') ?? container.current.querySelectorAll('.turn')[activeTurn]
     if (!element) return
     const box = container.current.getBoundingClientRect()
@@ -184,7 +259,7 @@ export function TranscriptView({ transcript, currentTime, follow, focusWord, rea
     if (r.top < box.top || r.bottom > box.bottom - 40) {
       container.current.scrollTop += r.top - box.top - 60
     }
-  }, [activeTurn, activeWord, follow, editing])
+  }, [activeTurn, activeWord, follow, editing, naming])
 
   // Навигация към несигурна дума — в средата на екрана.
   useEffect(() => {
@@ -237,6 +312,9 @@ export function TranscriptView({ transcript, currentTime, follow, focusWord, rea
             onSeek={onSeek}
             onStartEdit={setEditing}
             onEdit={onEdit}
+            turns={turns}
+            naming={naming === i}
+            onName={setNaming}
           />
         )
       })}

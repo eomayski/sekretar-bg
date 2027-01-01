@@ -1,6 +1,8 @@
 // Помощни функции върху протокола и транскрипта.
-import type { Протокол, Решение, Точка } from './api'
-import { parseTime } from './time'
+import { splitTime } from './align'
+import type { Transcript, Протокол, Решение, Точка } from './api'
+import { formatTime, parseTime } from './time'
+import { lastStarted } from './transcriptEdit'
 
 /** Етикет на неразпознат глас от diarization (`SPEAKER_08`). */
 export const isUnknownVoice = (speaker: string) => /^SPEAKER_\d+$/.test(speaker)
@@ -27,6 +29,45 @@ export function splitPoint(p: Протокол, номер: number, i: number) {
     решения: from.решения.filter(later),
   })
   from.решения = from.решения.filter((р) => !later(р))
+}
+
+/** Началото на думата, в която или пред която е курсорът; null — няма какво да се раздели. */
+export function splitAt(text: string, caret: number | null): number | null {
+  if (caret === null || caret > text.length) return null
+  let at = caret
+  while (at > 0 && !/\s/.test(text[at - 1])) at--
+  return text.slice(0, at).trim() && text.slice(at).trim() ? at : null
+}
+
+/**
+ * Дели изказване на две пред знак ``at``. Часът на второто се търси в транскрипта и остава празен, ако не се
+ * намери; говорителят му е този от транскрипта, ако там в този момент вече говори друг.
+ */
+export function splitStatement(p: Протокол, номер: number, i: number, at: number, transcript: Transcript | null) {
+  const rows = p.точки.find((т) => т.номер === номер)!.изказвания
+  const и = rows[i]
+  const [before, after] = [и.резюме.slice(0, at).trimEnd(), и.резюме.slice(at).trimStart()]
+  const start = parseTime(и.час)
+  let [час, говорител] = ['', и.говорител]
+  // Резюмето преразказва: на истинските протоколи намереният по него час често беше грешен.
+  if (p.вид === 'стенографски' && transcript && start !== null) {
+    const later = p.точки.flatMap((т) => т.изказвания).map((x) => parseTime(x.час)).filter((t) => t !== null && t > start)
+    const time = splitTime(before, after, transcript, start, later.length ? Math.min(...(later as number[])) : Infinity)
+    if (time !== null) {
+      час = formatTime(time)
+      // Часът на изказването е без частите от секундата.
+      const [was, now] = [start + 1, time].map((t) => lastStarted(transcript.turns, t))
+      if (now > was) говорител = transcript.turns[now].speaker
+    }
+  }
+  rows.splice(i, 1, { ...и, резюме: before }, { час, говорител, резюме: after })
+}
+
+/** Слива изказването с предишното; остават часът и говорителят на предишното. */
+export function mergeStatement(т: Точка, i: number) {
+  const [into, from] = [т.изказвания[i - 1], т.изказвания[i]]
+  into.резюме = [into.резюме, from.резюме].filter((t) => t.trim()).join('\n')
+  т.изказвания.splice(i, 1)
 }
 
 /** Слива точката с предишната; заглавието на предишната остава. */

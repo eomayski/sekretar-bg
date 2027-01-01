@@ -1,5 +1,5 @@
 // Ръчни поправки в транскрипта, без да се губят времената на думите.
-import type { Transcript, Word } from './api'
+import type { Transcript, Turn, Word } from './api'
 
 // Под тази увереност думата е за проверка — вероятно е разпозната грешно.
 export const LOW_CONF = 0.5
@@ -123,6 +123,47 @@ export function editWords(transcript: Transcript, turn: number, from: number, to
   }
   return { ...transcript, words, turns, text: turns.map((t) => t.text).join(' ') }
 }
+
+const joined = (turns: Turn[]) => turns.map((t) => t.text).join(' ')
+
+/** Второто изказване започва от дума ``at`` на изказване ``turn``; думите пазят времената си. */
+export function splitTurn(transcript: Transcript, turn: number, at: number): Transcript {
+  const [from, to] = turnRanges(transcript)[turn]
+  const old = transcript.turns[turn]
+  let words = transcript.words
+  const tokens = from === to ? old.text.split(/\s+/).filter(Boolean) : words.slice(from, to).map((w) => w.word)
+  if (at <= 0 || at >= tokens.length) return transcript
+  let start: number
+  let end: number
+  if (from === to) {
+    // Без тайминг по думи моментът е приблизителен — според дела на текста.
+    start = end = old.start + ((old.end - old.start) * at) / tokens.length
+  } else {
+    const before = words[from + at - 1]
+    // Вмъкнатите от човек думи може да започват в един и същи момент, а думите се делят по началото си.
+    start = Math.max(words[from + at].start, before.start + 0.01)
+    end = Math.min(Math.max(before.end, before.start), start)
+    words = words.map((w, i) => (i >= from + at && i < to && w.start < start ? { ...w, start, end: Math.max(w.end, start) } : w))
+  }
+  const turns = transcript.turns.slice()
+  turns.splice(turn, 1,
+    { ...old, end, text: tokens.slice(0, at).join(' ') },
+    { ...old, start, end: Math.max(old.end, start), text: tokens.slice(at).join(' ') })
+  return { ...transcript, words, turns, text: joined(turns) }
+}
+
+/** Слива изказването с предишното; остава говорителят на предишното. */
+export function mergeTurn(transcript: Transcript, turn: number): Transcript {
+  if (turn < 1) return transcript
+  const [into, from] = [transcript.turns[turn - 1], transcript.turns[turn]]
+  const turns = transcript.turns.slice()
+  turns.splice(turn - 1, 2, { ...into, end: Math.max(into.end, from.end), text: [into.text, from.text].filter(Boolean).join(' ') })
+  return { ...transcript, turns, text: joined(turns) }
+}
+
+/** Сменя говорителя само на това изказване. */
+export const setSpeaker = (transcript: Transcript, turn: number, speaker: string): Transcript =>
+  ({ ...transcript, turns: transcript.turns.map((t, i) => (i === turn ? { ...t, speaker } : t)) })
 
 /** Отбелязва дума като проверена (вярна е, макар и несигурна за ASR). */
 export function confirmWord(transcript: Transcript, index: number): Transcript {

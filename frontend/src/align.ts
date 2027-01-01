@@ -58,6 +58,30 @@ function follow(context: string[], draft: Token[], from: number, step: 1 | -1): 
   return { score, count }
 }
 
+/**
+ * Кога започва текстът ``after`` на изказване, казано между ``from`` и ``to`` — по думите от двете страни на
+ * мястото, където се дели. null — думите не се намират сигурно.
+ */
+export function splitTime(before: string, after: string, transcript: Transcript, from: number, to: number): number | null {
+  const words = (text: string) => [...text.matchAll(/[\p{L}\p{N}]+/gu)].map((m) => m[0].toLowerCase())
+  const [all, next] = [words(before), words(after)]
+  const left = all.slice(-CONTEXT).reverse()
+  const right = next.slice(0, CONTEXT)
+  const said: Token[] = heardWords(transcript).filter((h) => h.at >= from && h.at < to).map((h) => ({ word: h.word, start: h.at, end: h.at }))
+  const expected = (all.length / Math.max(1, all.length + next.length)) * said.length
+  let best: { at: number; score: number } | undefined
+  for (let i = 0; i < said.length; i++) {
+    const r = follow(right, said, i, 1)
+    if (r.count < Math.min(2, right.length)) continue
+    const l = follow(left, said, i - 1, -1)
+    // Двата къса се допират тук; от еднакво добри места — по-близкото до очакваното.
+    const touching = (same(right[0], said[i].word) ? 1 : 0) + (i > 0 && left[0] && same(left[0], said[i - 1].word) ? 1 : 0)
+    const score = l.score + r.score + touching - Math.abs(i - expected) / said.length
+    if (l.count + r.count >= 3 && (!best || score > best.score)) best = { at: said[i].start, score }
+  }
+  return best && best.score >= 3 ? best.at : null
+}
+
 export interface Slot {
   /** Думите, които стоят на мястото; null — думата я няма, а range са съседните ѝ. */
   range: Range

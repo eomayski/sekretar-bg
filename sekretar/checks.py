@@ -481,6 +481,39 @@ def _respelled(heard: list[str], written: list[str]) -> bool:
     return SequenceMatcher(None, "".join(heard), "".join(written), autojunk=False).ratio() >= 0.6
 
 
+def _untouched(протокол: Протокол, machines: list[Протокол]) -> set[int]:
+    """Номерата (подред в протокола) на изказванията с текста на модела — и разделените или слетите от секретаря."""
+    def texts(p: Протокол) -> list[str]:
+        return [" ".join(и.резюме.split()) for т in p.точки for и in т.изказвания]
+
+    def run(parts: list[str], first: int, whole: str) -> int | None:
+        """Краят на поредицата от ``first``, която слята дава ``whole``."""
+        joined = ""
+        for i in range(first, len(parts)):
+            joined = f"{joined} {parts[i]}".strip()
+            if joined == whole:
+                return i + 1
+            if not whole.startswith(joined):
+                return None
+        return None
+
+    own, result = texts(протокол), set()
+    times = [и.час for т in протокол.точки for и in т.изказвания]
+    for machine in machines:
+        theirs = texts(machine)
+        same = {(и.час, " ".join(и.резюме.split())) for т in machine.точки for и in т.изказвания}
+        result.update(i for i in range(len(own)) if (times[i], own[i]) in same)
+        for i in set(range(len(own))) - result:
+            if not own[i]:
+                continue
+            for whole in theirs:
+                if whole != own[i] and whole.startswith(own[i]) and (end := run(own, i, whole)):
+                    result.update(range(i, end))
+            if any(text and text != own[i] and own[i].startswith(text) and run(theirs, k, own[i]) for k, text in enumerate(theirs)):
+                result.add(i)
+    return result
+
+
 def check_wording(
     протокол: Протокол, transcript: Transcript, machine: Протокол | None = None
 ) -> list[str]:
@@ -494,15 +527,16 @@ def check_wording(
     if протокол.вид != СТЕНОГРАФСКИ or not transcript.words:
         return []
     # Оправеното само по оформление пак е текст на модела.
-    untouched = machine and {
-        (и.час, и.резюме) for p in (machine, restyle(machine, transcript)) for т in p.точки for и in т.изказвания}
+    untouched = _untouched(протокол, [machine, restyle(machine, transcript)]) if machine else None
     starts = sorted({s for т in протокол.точки for и in т.изказвания if (s := parse_timestamp(и.час)) is not None})
     heard = sorted(transcript.words, key=lambda w: w.start)
     warnings: list[str] = []
+    position = -1
     for точка in протокол.точки:
         for изказване in точка.изказвания:
+            position += 1
             start = parse_timestamp(изказване.час)
-            if start is None or (untouched is not None and (изказване.час, изказване.резюме) not in untouched):
+            if start is None or (untouched is not None and position not in untouched):
                 continue
             end = next((s for s in starts if s > start), float("inf"))
             said = [(t, w.start) for w in heard if start <= w.start < end for t in re.findall(r"\w+", w.word.lower())]

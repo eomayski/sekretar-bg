@@ -1,5 +1,5 @@
 import { Fragment, useState, type ReactNode } from 'react'
-import type { Гласуване, Изказване, Поименно, Протокол, Решение, Точка } from './api'
+import type { Transcript, Гласуване, Изказване, Поименно, Протокол, Решение, Точка } from './api'
 import { FillAttendance } from './FillAttendance'
 import { MarkedTextarea } from './MarkedTextarea'
 import { CheckWarning } from './CheckWarning'
@@ -7,12 +7,14 @@ import type { Mark, Marks } from './marks'
 import { parseTime } from './time'
 import { WarningText } from './WarningText'
 import { groupOf, isMinor } from './warnings'
-import { decisionId, decisionsInOrder, decisionTitle, isUnknownVoice, mergePoint, nameUnanimous, numberDecisions, pointId, pointsInSequence, splitPoint, statementAt, statementId, unnamedUnanimous, voters } from './protocol'
+import { decisionId, decisionsInOrder, decisionTitle, isUnknownVoice, mergePoint, mergeStatement, nameUnanimous, numberDecisions, pointId, pointsInSequence, splitAt, splitPoint, splitStatement, statementAt, statementId, unnamedUnanimous, voters } from './protocol'
 
 export type Update = (change: (p: Протокол) => void) => void
 
 interface Props {
   meetingId: number
+  /** За часа и говорителя при делене на изказване. */
+  transcript: Transcript | null
   protocol: Протокол
   update: Update
   readOnly: boolean
@@ -20,7 +22,6 @@ interface Props {
   marks: Marks
   /** Към място в протокола (id на елемент). */
   onGo: (elementId: string) => void
-  names: string[]
   members: string[]
   onSeek: (seconds: number) => void
   /** Към изказването, в което е казаното в този момент. */
@@ -39,7 +40,7 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   )
 }
 
-export function ProtocolEditor({ meetingId, protocol, update, readOnly, warningsByPoint, marks, onGo, names, members, onSeek, onShowTime }: Props) {
+export function ProtocolEditor({ meetingId, transcript, protocol, update, readOnly, warningsByPoint, marks, onGo, members, onSeek, onShowTime }: Props) {
   const ordered = decisionsInOrder(protocol)
   const canVote = voters(protocol, members)
   const unanimous = unnamedUnanimous(protocol, canVote)
@@ -49,11 +50,6 @@ export function ProtocolEditor({ meetingId, protocol, update, readOnly, warnings
   }
   return (
     <div className="protocol">
-      <datalist id="names">
-        {names.map((n) => (
-          <option key={n} value={n} />
-        ))}
-      </datalist>
       <section className="card">
         <div className="two">
           <Field label="Орган">
@@ -121,6 +117,7 @@ export function ProtocolEditor({ meetingId, protocol, update, readOnly, warnings
           onShowTime={onShowTime}
           change={(fn) => update((p) => fn(p.точки[ti]))}
           onSplit={(i) => update((p) => splitPoint(p, точка.номер, i))}
+          onDivide={(i, at) => update((p) => splitStatement(p, точка.номер, i, at, transcript))}
           onMerge={ti > 0 ? () => update((p) => mergePoint(p, точка.номер)) : null}
         />
       ))}
@@ -157,11 +154,13 @@ interface PointProps {
   onSeek: (seconds: number) => void
   change: (fn: (т: Точка) => void) => void
   onSplit: (statement: number) => void
+  /** Дели изказването на две пред знак ``at``. */
+  onDivide: (statement: number, at: number) => void
   /** null — няма предишна точка. */
   onMerge: (() => void) | null
 }
 
-function PointEditor({ точка, verbatim, warnings, marks, onGo, readOnly, date, voters, previousVote, onSeek, onShowTime, change, onSplit, onMerge }: PointProps) {
+function PointEditor({ точка, verbatim, warnings, marks, onGo, readOnly, date, voters, previousVote, onSeek, onShowTime, change, onSplit, onDivide, onMerge }: PointProps) {
   const begins = parseTime(точка.изказвания[0]?.час ?? '')
   const important = warnings.filter((w) => !isMinor(groupOf(w)))
   const minor = warnings.filter((w) => isMinor(groupOf(w)))
@@ -256,6 +255,12 @@ function PointEditor({ точка, verbatim, warnings, marks, onGo, readOnly, da
             change={(fn) => change((т) => fn(т.изказвания[i]))}
             remove={() => change((т) => { т.изказвания.splice(i, 1) })}
             split={i > 0 ? () => onSplit(i) : null}
+            merge={i > 0 ? () => change((т) => mergeStatement(т, i)) : null}
+            divide={(at) => {
+              onDivide(i, at)
+              // Говорителят на новото изказване е следващото, което се попълва.
+              setTimeout(() => document.getElementById(statementId(точка.номер, i + 1))?.querySelector<HTMLInputElement>('.statement-speaker')?.select())
+            }}
           />
           {точка.решения.map((реш, k) => after[k] === i && decision(реш, k))}
         </Fragment>
@@ -300,9 +305,13 @@ interface StatementProps {
   remove: () => void
   /** null — първото изказване: точката вече започва от него. */
   split: (() => void) | null
+  merge: (() => void) | null
+  divide: (at: number) => void
 }
 
-function StatementEditor({ id, marks, изк, readOnly, onSeek, change, remove, split }: StatementProps) {
+function StatementEditor({ id, marks, изк, readOnly, onSeek, change, remove, split, merge, divide }: StatementProps) {
+  const [caret, setCaret] = useState<number | null>(null)
+  const at = splitAt(изк.резюме, caret)
   const seconds = parseTime(изк.час)
   return (
     <div className="statement" id={id}>
@@ -325,6 +334,21 @@ function StatementEditor({ id, marks, изк, readOnly, onSeek, change, remove, 
           placeholder="говорител"
           onChange={(e) => change((и) => { и.говорител = e.target.value })}
         />
+        {!readOnly && (
+          // preventDefault: курсорът остава в текста.
+          <button className="time" disabled={at === null} onMouseDown={(e) => e.preventDefault()}
+            title="Поставете курсора в текста, пред първата дума на другия говорител"
+            onClick={() => {
+              if (at === null) return
+              setCaret(null)
+              divide(at)
+            }}>
+            раздели
+          </button>
+        )}
+        {!readOnly && merge && (
+          <button className="time" onClick={merge} title="Слей с предишното изказване; остава неговият говорител">слей нагоре</button>
+        )}
         {!readOnly && split && (
           <button className="time" onClick={split} title="Започни нова точка от това изказване">нова точка</button>
         )}
@@ -334,7 +358,9 @@ function StatementEditor({ id, marks, изк, readOnly, onSeek, change, remove, 
           </button>
         )}
       </div>
-      <MarkedTextarea marks={marks} value={изк.резюме} readOnly={readOnly} onChange={(e) => change((и) => { и.резюме = e.target.value })} />
+      <MarkedTextarea marks={marks} value={изк.резюме} readOnly={readOnly}
+        onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
+        onChange={(e) => change((и) => { и.резюме = e.target.value })} />
     </div>
   )
 }

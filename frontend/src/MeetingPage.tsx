@@ -25,9 +25,9 @@ import { StatusBadge } from './StatusBadge'
 import { formatTime, parseTime } from './time'
 import { BackToWarning, CheckedWarnings, findMarks, opinionText, storedMarking, storeMarking, type Marks } from './marks'
 import { groupOf, isMinor, sortWarnings, storedOrder, storeOrder } from './warnings'
-import { confirmWord, editWords, lastStarted, needsCheck, renameSpeaker } from './transcriptEdit'
+import { confirmWord, editWords, lastStarted, mergeTurn, needsCheck, renameSpeaker, setSpeaker, splitTurn } from './transcriptEdit'
 import { ToTop } from './ToTop'
-import { TranscriptView, type EditWords } from './TranscriptView'
+import { TranscriptView, type EditTurns, type EditWords } from './TranscriptView'
 
 const KIND_LABEL: Record<string, string> = { чернова: 'чернова', корекция: 'след корекция', редакция: 'редакция' }
 
@@ -160,8 +160,9 @@ export function MeetingPage({ id }: { id: number }) {
 
   const names = useMemo(() => {
     const set = new Set<string>([...(meeting?.members ?? []), ...(meeting?.present ?? []), ...(meeting?.absent ?? []), ...(draft?.присъстващи ?? [])])
+    transcript?.turns.forEach((t) => !isUnknownVoice(t.speaker) && set.add(t.speaker))
     return [...set]
-  }, [meeting, draft])
+  }, [meeting, draft, transcript])
 
   const unknownVoices = useMemo(() => {
     const set = new Set<string>()
@@ -239,6 +240,16 @@ export function MeetingPage({ id }: { id: number }) {
     (turn, from, to, text) => changeTranscript((t) => editWords(t, turn, from, to, text)),
     [changeTranscript],
   )
+
+  const editTurns: EditTurns = useMemo(() => ({
+    // Първо поправките в абзаца: всяка дума от текста става една дума с време.
+    split: (turn, from, to, text, at) => changeTranscript((t) => splitTurn(editWords(t, turn, from, to, text), turn, from + at)),
+    merge: (turn) => {
+      setFocusWord(null)
+      changeTranscript((t) => mergeTurn(t, turn))
+    },
+    speaker: (turn, name) => changeTranscript((t) => setSpeaker(t, turn, name)),
+  }), [changeTranscript])
 
   const renameVoice = (label: string) => {
     const name = speakerNames[label]?.trim()
@@ -622,6 +633,9 @@ export function MeetingPage({ id }: { id: number }) {
             }}
             onLoadedMetadata={(e) => setAudioOnly(e.currentTarget.videoWidth === 0)}
           />
+          <datalist id="names">
+            {names.map((n) => <option key={n} value={n} />)}
+          </datalist>
           <div className="transcript-tools">
             <label className="check">
               <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} />
@@ -684,6 +698,7 @@ export function MeetingPage({ id }: { id: number }) {
               readOnly={readOnly}
               onSeek={seek}
               onEdit={editTranscript}
+              turns={editTurns}
               onSelectTime={selectTime}
             />
           ) : (
@@ -772,13 +787,13 @@ export function MeetingPage({ id }: { id: number }) {
                   <ProtocolEditor
                     key={version?.version}
                     meetingId={id}
+                    transcript={transcript}
                     protocol={draft}
                     update={update}
                     readOnly={readOnly}
                     warningsByPoint={warningsByPoint}
                     marks={marks}
                     onGo={goTo}
-                    names={names}
                     members={meeting.members}
                     onSeek={seek}
                     onShowTime={selectTime}
