@@ -190,6 +190,14 @@ function PointEditor({ точка, verbatim, warnings, marks, onGo, readOnly, da
       remove={() => change((т) => { т.решения.splice(k, 1) })}
     />
   )
+  /** Ново решение; с час застава след изказването, в което е гласувано. */
+  const addDecision = (час: string | null) => {
+    change((т) => {
+      т.решения.push({ текст: '', предложение: null, гласуване: null, отговорник: null, срок: null, номер: null, час })
+    })
+    const id = decisionId(точка.номер, точка.решения.length)
+    setTimeout(() => document.getElementById(id)?.querySelector('textarea')?.focus())
+  }
   // В стенографския протокол решението е в текста, след изказването, в което е гласувано.
   const after = точка.решения.map((реш) => (verbatim ? statementAt(точка, реш) : -1))
   const atEnd = точка.решения.map((реш, k) => ({ реш, k })).filter(({ k }) => after[k] < 0)
@@ -255,6 +263,7 @@ function PointEditor({ точка, verbatim, warnings, marks, onGo, readOnly, da
             change={(fn) => change((т) => fn(т.изказвания[i]))}
             remove={() => change((т) => { т.изказвания.splice(i, 1) })}
             split={i > 0 ? () => onSplit(i) : null}
+            decide={verbatim ? () => addDecision(parseTime(изк.час) === null ? null : изк.час) : null}
             merge={i > 0 ? () => change((т) => mergeStatement(т, i)) : null}
             divide={(at) => {
               onDivide(i, at)
@@ -282,11 +291,7 @@ function PointEditor({ точка, verbatim, warnings, marks, onGo, readOnly, da
       {!readOnly && (
         <button
           className="add"
-          onClick={() =>
-            change((т) => {
-              т.решения.push({ текст: '', предложение: null, гласуване: null, отговорник: null, срок: null, номер: null, час: null })
-            })
-          }
+          onClick={() => addDecision(null)}
         >
           + решение
         </button>
@@ -306,10 +311,12 @@ interface StatementProps {
   /** null — първото изказване: точката вече започва от него. */
   split: (() => void) | null
   merge: (() => void) | null
+  /** null — в протокола с резюме решенията са в края на точката. */
+  decide: (() => void) | null
   divide: (at: number) => void
 }
 
-function StatementEditor({ id, marks, изк, readOnly, onSeek, change, remove, split, merge, divide }: StatementProps) {
+function StatementEditor({ id, marks, изк, readOnly, onSeek, change, remove, split, merge, decide, divide }: StatementProps) {
   const [caret, setCaret] = useState<number | null>(null)
   const at = splitAt(изк.резюме, caret)
   const seconds = parseTime(изк.час)
@@ -361,6 +368,10 @@ function StatementEditor({ id, marks, изк, readOnly, onSeek, change, remove, 
       <MarkedTextarea marks={marks} value={изк.резюме} readOnly={readOnly}
         onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
         onChange={(e) => change((и) => { и.резюме = e.target.value })} />
+      {/* След текста: решението се добавя, след като изказването е прочетено. */}
+      {!readOnly && decide && (
+        <button className="time" onClick={decide} title="Добави решение, гласувано в това изказване">+ решение</button>
+      )}
     </div>
   )
 }
