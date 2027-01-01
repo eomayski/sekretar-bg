@@ -36,6 +36,7 @@ from sekretar.checks import check_protocol
 from sekretar.llm import LlmError
 from sekretar.llm.server import ModelServer
 from sekretar.protocol_docx import ДанниПротокол, Обхват, protocol_docx
+from sekretar.redo_speakers import Избор, Промяна
 from sekretar.schema import СТЕНОГРАФСКИ, ВидПротокол, Протокол
 from sekretar.style import restyle
 from sekretar.transcript import Transcript, format_timestamp
@@ -248,6 +249,15 @@ class SpeakerOut(BaseModel):
     seconds: float
     pieces: list[PieceOut]
     suggestion: SuggestionOut | None = None
+
+
+class SpeakerChangesOut(BaseModel):
+    """Предложенията за говорителите; ``ready`` — има сравнение за сегашния транскрипт."""
+
+    ready: bool
+    changes: list[Промяна]
+    # Говорещи в записа и членове без гласова проба: не могат да бъдат познати, а гласът им може да излезе като чужд.
+    without_voice: list[str]
 
 
 class MentionOut(BaseModel):
@@ -758,6 +768,52 @@ def create_app(
         job = jobs.enqueue(session, meeting, jobs.ТОЧКИ)
         session.commit()
         return job
+
+    def can_change_speakers(meeting: db.Meeting) -> None:
+        if meeting.transcript is None or not meeting.versions:
+            raise HTTPException(409, "Говорителите се определят наново на готов протокол с транскрипт.")
+        if any(v.approved for v in meeting.versions):
+            raise HTTPException(409, "Протоколът е одобрен.")
+        if any(j.status in ("чака", "работи") for j in meeting.jobs):
+            raise HTTPException(409, "Има незавършена задача за това заседание.")
+
+    @app.get("/meetings/{meeting_id}/speakers/changes", response_model=SpeakerChangesOut)
+    def speaker_changes(meeting_id: int, session: SessionDep) -> SpeakerChangesOut:
+        meeting = meeting_or_404(session, meeting_id)
+        if meeting.transcript is None:
+            raise HTTPException(404, "Заседанието още няма транскрипт.")
+        found = jobs.speaker_changes(meeting)
+        known = voice_samples.listing(jobs.voiceprints_path(meeting.organization.slug))
+        speakers = dict.fromkeys([*(t.speaker for t in jobs.transcript_of(meeting).turns if t.text.strip()),
+                                  *(meeting.organization.members or [])])
+        return SpeakerChangesOut(ready=found is not None, changes=found or [],
+                                 without_voice=[s for s in speakers if s not in known and not s.startswith("SPEAKER_")])
+
+    @app.post("/meetings/{meeting_id}/speakers/identify", response_model=JobOut, status_code=202)
+    def identify_speakers(meeting_id: int, session: SessionDep) -> db.Job:
+        """Сравнява гласовете с пробите; нищо не сменя."""
+        meeting = meeting_or_404(session, meeting_id)
+        can_change_speakers(meeting)
+        if not voice_samples.listing(jobs.voiceprints_path(meeting.organization.slug)):
+            raise HTTPException(409, "Организацията няма гласови проби — добавете ги от страницата „Организации“.")
+        if not Path(meeting.recording_path).exists():
+            raise HTTPException(404, "Записът липсва на диска.")
+        job = jobs.enqueue(session, meeting, jobs.ГОВОРИТЕЛИ)
+        session.commit()
+        return job
+
+    @app.post("/meetings/{meeting_id}/speakers/apply", response_model=MeetingOut)
+    def apply_speakers(meeting_id: int, body: list[Избор], session: SessionDep) -> MeetingOut:
+        """Приетите предложения — в транскрипта и в нова редакция."""
+        meeting = meeting_or_404(session, meeting_id)
+        can_change_speakers(meeting)
+        try:
+            jobs.apply_speakers(session, meeting, body)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        session.commit()
+        session.refresh(meeting)
+        return _meeting_out(meeting)
 
     # --- Протокол ----------------------------------------------------------
 

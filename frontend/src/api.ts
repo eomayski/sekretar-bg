@@ -332,6 +332,24 @@ export interface MeetingSpeaker {
   suggestion: { name: string; votes: number; quotes: Piece[] } | null
 }
 
+/** Предложение за друг говорител на едно изказване от транскрипта. */
+export interface SpeakerChange {
+  начало: number
+  край: number
+  сега: string
+  предложено: string
+  прилика: number
+  текст: string
+  гласове: string[]
+}
+
+export interface SpeakerChanges {
+  /** Има сравнение за сегашния транскрипт. */
+  ready: boolean
+  changes: SpeakerChange[]
+  without_voice: string[]
+}
+
 export class ApiError extends Error {
   status: number
   constructor(message: string, status: number) {
@@ -414,6 +432,10 @@ export const api = {
     request<Voice[]>(`/organizations/${slug}/voices/${id}`, { method: 'DELETE' }),
   attendance: (meetingId: number) => request<Trace[]>(`/meetings/${meetingId}/attendance`),
   speakers: (meetingId: number) => request<MeetingSpeaker[]>(`/meetings/${meetingId}/speakers`),
+  speakerChanges: (id: number) => request<SpeakerChanges>(`/meetings/${id}/speakers/changes`),
+  identifySpeakers: (id: number) => request<Job>(`/meetings/${id}/speakers/identify`, { method: 'POST' }),
+  applySpeakers: (id: number, chosen: Pick<SpeakerChange, 'начало' | 'сега' | 'предложено'>[]) =>
+    request<Meeting>(`/meetings/${id}/speakers/apply`, json('POST', chosen)),
   meetings: () => request<Meeting[]>('/meetings'),
   meeting: (id: number) => request<Meeting>(`/meetings/${id}`),
   createMeeting: (form: FormData) => request<Meeting>('/meetings', { method: 'POST', body: form }),

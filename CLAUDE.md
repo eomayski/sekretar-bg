@@ -48,6 +48,13 @@ must be in Bulgarian.
      (< 0.48 → more than one person), with the person's earlier samples (< 0.45) and with everyone
      else (≥ 0.57); doubtful samples need explicit confirmation. Thresholds measured on 21 voices of
      two meetings: same person in one recording ≥ 0.53; mixed samples < 0.48 in 99 % of cases.
+   - Speakers of a finished meeting again (`sekretar/redo_speakers.py`, 2027-01-01; button „Говорители“): each turn is compared with the
+     voice library in a child process, only its spoken parts, at most ~64 s per turn. The job changes nothing: it offers names
+     (same thresholds), the secretary ticks them, and code renames the transcript turns and, in a new редакция, the statements made of them;
+     text stays. A statement that is only partly renamed gets a warning. Measured on ВАдвС 26.11.2026 (122 turns, 153 s) with a print for Кисьова taken from САС:
+     5 offers — 2 right by her print, 2 fit the conversation, 1 is a turn of three people (marked as such). **Without her print
+     her two turns were offered to somebody else with 0.51 and 0.52**, so matches under 0.60 are labelled weak and members without a print are listed.
+     ВАдвС 03.08.2026 (437 turns, 530 s): 12 offers, 8 of them for people without a print (one at 0.65, above the weak limit) — such offers say so.
    - `sekretar/speaker_hints.py` guesses who an unknown voice is from the talk itself („Заповядайте,
      колега Петров“ → next speaker; „Благодаря на колегата Петров“ → previous one). On three
      meetings: 6 of 6 right with two or more places, 7 of 9 with one. Only a hint with quotes — a person confirms.

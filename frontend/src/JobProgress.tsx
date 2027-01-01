@@ -9,7 +9,7 @@ const STAGE: Record<string, string> = {
   пише: 'моделът пише протокола',
 }
 
-const KIND: Record<string, string> = { транскрипция: 'Транскрипция', чернова: 'Чернова', корекция: 'Езикова корекция', 'второ мнение': 'Второ мнение', 'определяне на точките': 'Определяне на точките' }
+const KIND: Record<string, string> = { транскрипция: 'Транскрипция', чернова: 'Чернова', корекция: 'Езикова корекция', 'второ мнение': 'Второ мнение', 'определяне на точките': 'Определяне на точките', 'определяне на говорителите': 'Определяне на говорителите' }
 
 const number = (n: number) => n.toLocaleString('bg-BG')
 
@@ -36,12 +36,14 @@ export function JobProgress({ job, compact = false }: { job: Job; compact?: bool
   const p = job.progress ?? {}
   const tokens = p.токени ?? 0
   const expected = p.очаквани ?? null
-  const percent = expected && tokens ? Math.min(99, Math.round((tokens / expected) * 100)) : null
+  // Сравняването на гласовете няма токени — напредъкът е по изказвания.
+  const voices = job.kind === 'определяне на говорителите'
+  const percent = voices && p.части ? Math.round(((p.част ?? 0) / p.части) * 100) : expected && tokens ? Math.min(99, Math.round((tokens / expected) * 100)) : null
   // Остава: по скоростта на писане (без четенето на входа); след първите стотина токена.
   const remaining = expected && p.скорост && tokens > 300 ? Math.max(0, (expected - tokens) / p.скорост) : null
 
   const parts = [STAGE[p.етап ?? ''] ?? p.етап ?? 'започва']
-  if (p.части && p.части > 1) parts.unshift(`част ${p.част} от ${p.части}`)
+  if (p.части && p.части > 1) parts.unshift(`${voices ? 'изказване' : 'част'} ${p.част} от ${p.части}`)
   if (tokens) parts.push(`${number(tokens)}${expected ? ` от ≈${number(expected)}` : ''} токена`)
   if (p.мислене && p.етап === 'пише') parts.push(`(${number(p.мислене)} за мислене)`)
   if (p.скорост) parts.push(`${p.скорост} т/с`)

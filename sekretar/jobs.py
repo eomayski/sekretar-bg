@@ -32,6 +32,7 @@ from sekretar.checks import check_protocol
 from sekretar.glossary import Речник, apply_glossary, parse_glossary, with_names
 from sekretar.llm import LlmClient, OpenAICompatClient
 from sekretar.llm.server import free_gpu, load_for
+from sekretar.redo_speakers import Избор, Промяна, changes, compare_apart, rename_statements, rename_turns
 from sekretar.schema import РЕЗЮМЕ, СТЕНОГРАФСКИ, Протокол
 from sekretar.transcript import Transcript, Word, format_transcript
 
@@ -44,6 +45,7 @@ Handler = Callable[[Session, db.Meeting], None]
 КОРЕКЦИЯ = "корекция"
 ВТОРО_МНЕНИЕ = "второ мнение"
 ТОЧКИ = "определяне на точките"
+ГОВОРИТЕЛИ = "определяне на говорителите"
 
 
 def _now() -> datetime:
@@ -511,10 +513,60 @@ def redo_points_meeting(session: Session, meeting: db.Meeting, client: LlmClient
     meeting.status = "за преглед"
 
 
+def has_voices(organization: db.Organization) -> bool:
+    from sekretar.voiceprints import load_library
+
+    return bool(load_library(voiceprints_path(organization.slug)))
+
+
+def identify_speakers_meeting(session: Session, meeting: db.Meeting) -> None:
+    """Сравнява изказванията с гласовите проби. Само предложения — вж. :func:`apply_speakers`."""
+    if not has_voices(meeting.organization):
+        raise ValueError("Организацията няма гласови проби.")
+    transcript = transcript_of(meeting)
+    report_progress({"етап": "сравнява гласовете"})
+    results = compare_apart(meeting.recording_path, transcript, voiceprints_path(meeting.organization.slug),
+                            lambda n, total: report_progress({"част": n, "части": total}))
+    session.expire_all()  # междувременно транскриптът може да е поправен
+    meeting.transcript.identification = results
+    meeting.status = "за преглед"
+
+
+def speaker_changes(meeting: db.Meeting) -> list[Промяна] | None:
+    """Предложенията от последното сравнение; None, ако няма такова за този транскрипт."""
+    done = [j.kind for j in meeting.jobs if j.status == "готова" and j.kind in (ГОВОРИТЕЛИ, ТРАНСКРИПЦИЯ)]
+    if meeting.transcript is None or not done or done[-1] != ГОВОРИТЕЛИ:
+        return None
+    return changes(transcript_of(meeting), meeting.transcript.identification)
+
+
+def apply_speakers(session: Session, meeting: db.Meeting, chosen: list[Избор]) -> None:
+    """Избраните имена влизат в транскрипта и в нова редакция на протокола; старите версии остават."""
+    offered = {(c.начало, c.сега, c.предложено) for c in speaker_changes(meeting) or []}
+    if not chosen or any((c.начало, c.сега, c.предложено) not in offered for c in chosen):
+        raise ValueError("Предложенията са остарели — отворете ги отново.")
+    before = transcript_of(meeting)
+    after = rename_turns(before, chosen)
+    stored = meeting.transcript
+    if stored.original is None:
+        stored.original = stored.data
+    stored.data, stored.edited_at = after.model_dump(mode="json"), _now()
+    current = latest(meeting)
+    if current is None:
+        return
+    протокол, changed, warnings = rename_statements(Протокол.model_validate(current.data), before, after)
+    if not changed and not warnings:
+        return
+    warnings += check_protocol(протокол, after, glossary=glossary_terms(meeting), machine=machine_draft(meeting))
+    checked = keep_checked(current.checked, warnings)
+    add_version(session, meeting, "редакция", протокол, warnings=warnings).checked = checked
+
+
 HANDLERS: dict[str, Handler] = {
     ТРАНСКРИПЦИЯ: transcribe_meeting,
     ЧЕРНОВА: draft_meeting,
     КОРЕКЦИЯ: proofread_meeting,
     ВТОРО_МНЕНИЕ: second_opinion_meeting,
     ТОЧКИ: redo_points_meeting,
+    ГОВОРИТЕЛИ: identify_speakers_meeting,
 }

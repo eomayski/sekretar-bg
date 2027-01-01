@@ -19,6 +19,7 @@ import { ExportDialog } from './ExportDialog'
 import { PointsDialog } from './PointsDialog'
 import { RedraftDialog } from './RedraftDialog'
 import { SecondOpinionDialog } from './SecondOpinionDialog'
+import { SpeakersDialog } from './SpeakersDialog'
 import { ReviewPanel, type ReviewView } from './ReviewPanel'
 import { StatusBadge } from './StatusBadge'
 import { formatTime, parseTime } from './time'
@@ -42,6 +43,9 @@ export function MeetingPage({ id }: { id: number }) {
   const [redrafting, setRedrafting] = useState(false)
   const [pointing, setPointing] = useState(false)
   const [asking, setAsking] = useState(false)
+  const [speaking, setSpeaking] = useState(false)
+  // Изказването, което се слуша от прозореца „Говорители“ — той закрива плейъра, затова спира само.
+  const [clip, setClip] = useState<{ start: number; end: number } | null>(null)
   const [review, setReview] = useState<ЗаПреглед[]>([])
   // Версията, с която се пази списъкът — секретарят отбелязва в нея какво е проверил.
   const [reviewVersion, setReviewVersion] = useState<number | null>(null)
@@ -101,6 +105,9 @@ export function MeetingPage({ id }: { id: number }) {
         const m = await api.meeting(id)
         const before = meeting?.versions.length ?? 0
         setMeeting(m)
+        // Сравнението на гласовете само предлага — предложенията се показват, щом е готово.
+        const done = m.jobs.at(-1)
+        if (!isBusy(m) && done?.kind === 'определяне на говорителите' && done.status === 'готова') setSpeaking(true)
         if (m.versions.length !== before && !dirty) await showVersion(m)
         // Второто мнение не прави нова версия — опреснява се само списъкът.
         else if (!isBusy(m) && m.versions.length) await showReview(m, await api.protocol(m.id, version?.version))
@@ -128,6 +135,12 @@ export function MeetingPage({ id }: { id: number }) {
     setCurrentTime(seconds)
     void el.play().catch(() => {})
   }, [])
+
+  const playClip = (c: { начало: number; край: number } | null) => {
+    setClip(c && { start: c.начало, end: c.край })
+    if (c) seek(c.начало)
+    else media.current?.pause()
+  }
 
   const update: Update = useCallback((change) => {
     setDraft((prev) => {
@@ -451,7 +464,19 @@ export function MeetingPage({ id }: { id: number }) {
   const jobStarted = () => {
     setRedrafting(false)
     setAsking(false)
+    setSpeaking(false)
     api.meeting(id).then(setMeeting).catch(fail)
+  }
+
+  const speakersApplied = async (m: Meeting) => {
+    setSpeaking(false)
+    setMeeting(m)
+    try {
+      setTranscript((await api.transcript(id)).transcript)
+      await showVersion(m)
+    } catch (e) {
+      fail(e)
+    }
   }
 
   const changeVersion = async (number: number) => {
@@ -498,6 +523,11 @@ export function MeetingPage({ id }: { id: number }) {
             {transcript && (
               <button onClick={() => setPointing(true)} disabled={busy} title="Дневният ред и точките на протокола">
                 Точки
+              </button>
+            )}
+            {transcript && draft && (
+              <button onClick={() => setSpeaking(true)} disabled={busy} title="Кой говори — наново по гласовите проби">
+                Говорители
               </button>
             )}
             {transcript && draft && (
@@ -552,6 +582,20 @@ export function MeetingPage({ id }: { id: number }) {
         />
       )}
       {redrafting && <RedraftDialog meeting={meeting} onClose={() => setRedrafting(false)} onStarted={jobStarted} />}
+      {speaking && (
+        <SpeakersDialog
+          meeting={meeting}
+          unsaved={unsaved}
+          playing={clip?.start ?? null}
+          onPlay={playClip}
+          onClose={() => {
+            setSpeaking(false)
+            if (clip) playClip(null)
+          }}
+          onStarted={jobStarted}
+          onApplied={speakersApplied}
+        />
+      )}
       {asking && <SecondOpinionDialog meeting={meeting} onClose={() => setAsking(false)} onStarted={jobStarted} />}
       {error && <p className="error bar-error" onClick={() => setError(null)}>{error}</p>}
       {failedJob && meeting.status === 'грешка' && (
@@ -572,7 +616,10 @@ export function MeetingPage({ id }: { id: number }) {
             src={recordingUrl(meeting.id)}
             controls
             preload="metadata"
-            onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+            onTimeUpdate={(e) => {
+              setCurrentTime(e.currentTarget.currentTime)
+              if (clip && e.currentTarget.currentTime >= clip.end) playClip(null)
+            }}
             onLoadedMetadata={(e) => setAudioOnly(e.currentTarget.videoWidth === 0)}
           />
           <div className="transcript-tools">

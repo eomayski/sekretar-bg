@@ -251,6 +251,8 @@ def main(argv: list[str] | None = None) -> int:
     windows = sub.add_parser("windows", help="отпечатъците на откъсите като JSON (ползва го приложението)")
     windows.add_argument("audio", metavar="ЗАПИС")
     windows.add_argument("--spans", default="", help="начало-край,… в секунди; без тях — речта в целия запис")
+    turns = sub.add_parser("turns", help="чий е гласът във всяко изказване; отрязъците са JSON на входа (ползва го приложението)")
+    turns.add_argument("audio", metavar="ЗАПИС")
     args = parser.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8")
 
@@ -266,6 +268,13 @@ def main(argv: list[str] | None = None) -> int:
 
         spans = [tuple(float(x) for x in s.split("-")) for s in args.spans.split(",") if s]
         print(json.dumps(speech_windows(args.audio, spans)))
+        return 0
+
+    if args.command == "turns":
+        from sekretar.redo_speakers import compare
+
+        for result in compare(args.audio, json.load(sys.stdin), args.library):
+            print("@" + json.dumps(result, ensure_ascii=False), flush=True)
         return 0
 
     embedder = Embedder()
