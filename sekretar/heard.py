@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 
+from sekretar.numbers import _LEXICON
 from sekretar.transcript import Word
 
 # Известни международни съкращения; останалите идват от речника на организацията.
@@ -33,8 +34,13 @@ def strip_notes(text: str) -> str:
     return _NOTE_RE.sub("", text)
 
 
-_YEAR_RE = re.compile(
-    r"\b(януари|февруари|март|април|май|юни|юли|август|септември|октомври|ноември|декември) (20\d\d)\b", re.I)
+_MONTH = r"(януари|февруари|март|април|май|юни|юли|август|септември|октомври|ноември|декември)"
+_YEAR_RE = re.compile(rf"\b{_MONTH} (20\d\d)\b", re.I)
+_DAY = r"\d{1,2}(?:-?(?:ви|ри|ти|ми|и))?"
+# Без изброените дни и периоди: „15 и 17 ноември“, „15–17 ноември“.
+_DAY_RE = re.compile(rf"(?<![\d.,/])(?<!\d[–—-])(?<!\d [–—-] )(?<!\d и )(?<!\d до )(?<!\d или )({_DAY}) {_MONTH}\b", re.I)
+_TOKEN_RE = re.compile(r"\d+|[^\W\d]+|[^\w\s]")
+_BETWEEN_DAYS = {"и", "до", "или", "на", "-", "–", "—", ",", "ви", "ри", "ти", "ми"}
 
 
 def keep_years(raw: str, edited: str) -> str:
@@ -48,6 +54,63 @@ def keep_years(raw: str, edited: str) -> str:
         return m[0] if len(years) != 1 or m[2] in years else f"{m[1]} {next(iter(years))}"
 
     return _YEAR_RE.sub(fix, edited)
+
+
+def _number(token: str) -> int | None:
+    if token.isdigit():
+        return int(token)
+    return _LEXICON[token][1] if token in _LEXICON else None
+
+
+def _heard_days(raw: str) -> tuple[dict[str, set[int]], set[int]]:
+    """Дните, казани пред всеки месец, и всички числа в откъса (и сборовете „двайсет и шест“)."""
+    tokens = [t.lower() for t in _TOKEN_RE.findall(raw)]
+    numbers = [_number(t) for t in tokens]
+    everything = {n for n in numbers if n is not None}
+    for i, n in enumerate(numbers):
+        if n in (20, 30):
+            rest = next((m for m in numbers[i + 1 : i + 3] if m is not None), None)
+            if rest is not None and 0 < rest < 10:
+                everything.add(n + rest)
+    days: dict[str, set[int]] = {}
+    for i, token in enumerate(tokens):
+        if not re.fullmatch(_MONTH, token):
+            continue
+        found: list[int] = []
+        j = i - 1
+        while j >= 0 and (numbers[j] is not None or tokens[j] in _BETWEEN_DAYS):
+            if (n := numbers[j]) is not None:
+                # „двайсет и шести“ е един ден
+                joined = n in (20, 30) and found and found[-1] < 10 and not tokens[j].isdigit() and tokens[j + 1] == "и"
+                if joined:
+                    found[-1] += n
+                else:
+                    found.append(n)
+            j -= 1
+        days.setdefault(token, set()).update(found)
+    return days, everything
+
+
+def keep_days(raw: str, edited: str) -> str:
+    """Връща чутия ден: един от моделите преписа „седемнайсти ноември“ като „15 ноември“.
+
+    Само ако пред този месец в откъса е казан един-единствен ден, а написаният не се чува никъде в него.
+    """
+    days, everything = _heard_days(raw)
+
+    def fix(m: re.Match[str]) -> str:
+        heard = days.get(m[2].lower(), set())
+        written = int(re.match(r"\d+", m[1])[0])
+        if len(heard) != 1 or written in everything or not 1 <= (day := next(iter(heard))) <= 31:
+            return m[0]
+        return f"{day} {m[2]}"
+
+    return _DAY_RE.sub(fix, edited)
+
+
+def keep_dates(raw: str, edited: str) -> str:
+    """Денят и годината след редакцията остават чутите."""
+    return keep_years(raw, keep_days(raw, edited))
 
 
 def _cut_names(words: list[Word], glossary: list[str]) -> dict[int, str]:

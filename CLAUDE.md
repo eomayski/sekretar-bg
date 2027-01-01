@@ -181,7 +181,9 @@ must be in Bulgarian.
      get „[по букви: CCBE]“; the notes are stripped from the result and the stored transcript is not changed. Qwen sometimes
      writes another year than the one it was given („ноември 2026“ → 2025): `keep_years` puts the heard year back in verbatim
      text when the piece has one year for that month, `checks.check_dates` flags the rest. On the stored meetings: no false
-     date warnings, three of three wrong years in statements corrected. Not yet measured in a new draft.
+     date warnings, three of three wrong years in statements corrected. `keep_days` (2027-01-01) does the same for the day, only when the piece has one
+     day for that month and the written one is not heard in it at all: BgGPT-G4 wrote „седемнайсти ноември“ as 15 twice. On the 9 stored
+     verbatim versions: both corrected, no other date changed.
    - Anti-hallucination rules in the prompt: only record what was said/adopted; if
      something is unclear, mark it "не е ясно от записа" instead of inventing; every
      decision must be traceable to an actual utterance in the transcript.
@@ -294,7 +296,9 @@ must be in Bulgarian.
   through the official `anthropic` package (`AnthropicClient`: streaming, adaptive thinking, server-side fallback on refusal).
   First real run (gemini-4-hydrogen, ВАдвС 26.11.2026 without its agenda, one run, 2026-12-31): 5.5 min against 35 with Qwen, points as
   in the official protocol, 5 of 5 decisions under the right one, 75 % of its words in the protocol (Qwen 74 %). More literal: it
-  leaves misheard words and „[неясно]“ (46 against 27). The other services are tried only with fakes. Useful without a GPU. Google's terms: unpaid use may be read by people and used for training, and only paid services may be offered
+  leaves misheard words and „[неясно]“ (46 against 27). BgGPT (`api.bggpt.ai/v1`, „друга услуга“), the same meeting, one run each
+  (2027-01-01): BgGPT-4-Q3.8-27B-long 7.5 min, BgGPT-4-G4-31B-long 7.8 min; points and decisions as right as Gemini's, 74 % of the words, but
+  plausible wrong words („Европейския съюз“ for „съд“) and, in G4, two changed dates. The other services are tried only with fakes. Useful without a GPU. Google's terms: unpaid use may be read by people and used for training, and only paid services may be offered
   to users in the EEA.
   Backup (`sekretar/backup.py`, 2026-12-29): `sekretar.run` makes one zip (database snapshot, voiceprints, settings
   without the key) in `data/backup` before the API starts, because the API may add columns; the last 10 and one per

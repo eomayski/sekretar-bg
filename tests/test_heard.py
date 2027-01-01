@@ -1,7 +1,7 @@
 """Отрязани имена, съкращения по букви и сгрешени години."""
 
 from sekretar.checks import check_dates
-from sekretar.heard import heard_notes, keep_years, strip_notes
+from sekretar.heard import heard_notes, keep_dates, keep_days, keep_years, strip_notes
 from sekretar.schema import Протокол
 from sekretar.spoken import mark_unsure
 from sekretar.transcript import Transcript, Turn, Word
@@ -52,6 +52,27 @@ def test_годината_остава_чутата() -> None:
     assert keep_years(raw, "На 13 ноември 2025 г.") == "На 13 ноември 2026 г."
     # Две години за същия месец или нечута дата — не се гадае.
     assert keep_years(raw, "на 3 март 2023, на 1 май 2020") == "на 3 март 2023, на 1 май 2020"
+
+
+def test_денят_остава_чутият() -> None:
+    for raw in ("С решение номер 20 от 17 ноември 2026 година", "решение 20 от седемнайсти ноември 2026 година"):
+        assert keep_dates(raw, "С решение № 20 от 15 ноември 2025 г.") == "С решение № 20 от 17 ноември 2026 г."
+    assert keep_days("на двайсет и шести ноември", "на 25 ноември") == "на 26 ноември"
+    assert keep_days("на втори декември", "на 5-ти декември") == "на 2 декември"
+
+
+def test_денят_не_се_гадае() -> None:
+    for raw, edited in (
+        ("от 19 до 20 ноември", "на 21 ноември"),  # два дни
+        ("на 1 и 2 декември", "на 1–3 декември"),
+        ("на 5 ноември и на 17 ноември", "на 15 ноември"),
+        ("на 17 ноември, а после на двайсети", "на 17 ноември и на 20 ноември"),  # денят се чува без месеца
+        ("на двайсет и шести ноември", "на 26 ноември"),
+        ("през ноември", "на 15 ноември"),
+        ("на 17 ноември", "на 15 декември"),
+        ("на 17 ноември", "от 14 до 15 ноември"),
+    ):
+        assert keep_days(raw, edited) == edited
 
 
 def _dates(said: str, решение: str) -> list[str]:

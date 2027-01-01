@@ -28,7 +28,7 @@ from pydantic import BaseModel, ConfigDict, ValidationInfo, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
 from sekretar.llm import LlmClient, LlmError
-from sekretar.heard import keep_years, strip_notes
+from sekretar.heard import keep_dates, strip_notes
 from sekretar.numbers import normalize_numbers
 from sekretar.schema import СТЕНОГРАФСКИ, Изказване, Протокол, Решение, Точка, номерирай_добавените
 from sekretar.spoken import mark_unsure
@@ -397,7 +397,7 @@ def draft_verbatim(
                     unedited.append(i)
 
     for i in ids:
-        texts[i] = official(keep_years(raw[i], strip_notes(texts[i])), words_of(pieces[i].text))
+        texts[i] = official(keep_dates(raw[i], strip_notes(texts[i])), words_of(pieces[i].text))
     kept = [i for i in ids if texts[i]]
     found = find_structure(client, pieces, {i: texts[i] for i in kept}, agenda, орган, дата, glossary, next_part)
     starts, добавени, unknown = found.starts, found.добавени, bool(found.lost)
