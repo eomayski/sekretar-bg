@@ -125,12 +125,19 @@ class ProtocolVersion(Base):
     checked: Mapped[list[Any] | None] = mapped_column(default=None)
     # Моделът, който е написал версията; None за редакция на човек и за стари версии.
     model: Mapped[str | None] = mapped_column(String(255), default=None)
+    # За редакция, чиято чернова е изтрита: текстът на модела, с който се сравнява (jobs.delete_version).
+    machine: Mapped[dict[str, Any] | None] = mapped_column(default=None)
     approved: Mapped[bool] = mapped_column(default=False)
     approved_at: Mapped[datetime | None] = mapped_column(default=None)
     # За редакция — последният запис.
     created_at: Mapped[datetime] = mapped_column(default=_now)
 
     meeting: Mapped[Meeting] = relationship(back_populates="versions")
+
+    @property
+    def source(self) -> bool:
+        """Писана от модел или редакция, наследила изтритата си чернова."""
+        return self.kind != "редакция" or self.machine is not None
 
 
 class Job(Base):

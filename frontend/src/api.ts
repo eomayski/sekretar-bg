@@ -211,6 +211,8 @@ export interface ServerModel {
 export interface VersionSummary {
   version: number
   kind: string
+  /** Носи списъка от втория модел: писана от модел или наследила изтрита чернова. */
+  source: boolean
   model: string | null
   approved: boolean
   created_at: string

@@ -74,7 +74,7 @@ export function MeetingPage({ id }: { id: number }) {
   // Списъкът от втория модел е към последната версия, писана от модел — показва се и
   // след като секретарят е запазил своя редакция върху нея.
   const showReview = useCallback(async (m: Meeting, v: Version) => {
-    const source = m.versions.findLast((s) => s.kind !== 'редакция' && s.version <= v.version)
+    const source = m.versions.findLast((s) => s.source && s.version <= v.version)
     const from = !source || source.version === v.version ? v : await api.protocol(m.id, source.version)
     setReview(from.review)
     setReviewVersion(from.version)
@@ -448,10 +448,10 @@ export function MeetingPage({ id }: { id: number }) {
     }
   }
 
-  const deleteEdit = async () => {
+  const deleteVersion = async () => {
     if (!meeting || !version) return
     const ok = window.confirm(
-      `Да се изтрие ли редакция ${version.version}, записана на ${savedAt(version.created_at)}?` +
+      `Да се изтрие ли ${version.version}. ${KIND_LABEL[version.kind] ?? version.kind} от ${savedAt(version.created_at)}${version.model ? ` (${version.model})` : ''}?` +
         `${dirty ? ' Незапазените промени в нея също ще се загубят.' : ''}\n\nИзтриването не може да се върне. Другите версии остават.`,
     )
     if (!ok) return
@@ -522,8 +522,8 @@ export function MeetingPage({ id }: { id: number }) {
             ))}
           </select>
         )}
-        {!approved && version?.kind === 'редакция' && meeting.versions.length > 1 && (
-          <button className="remove" onClick={deleteEdit} disabled={saving} title="Изтрий тази редакция" aria-label="Изтрий тази редакция">
+        {!approved && version && meeting.versions.length > 1 && (
+          <button className="remove" onClick={deleteVersion} disabled={saving || busy} title="Изтрий тази версия" aria-label="Изтрий тази версия">
             ×
           </button>
         )}

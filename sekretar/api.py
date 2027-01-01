@@ -79,6 +79,8 @@ class JobOut(BaseModel):
 class VersionSummary(BaseModel):
     version: int
     kind: str
+    # Носи текста на модела и списъка за преглед (db.ProtocolVersion.source).
+    source: bool
     model: str | None = None
     approved: bool
     created_at: datetime
@@ -325,7 +327,7 @@ def _meeting_out(m: db.Meeting) -> MeetingOut:
 
 def _version_out(v: db.ProtocolVersion) -> VersionOut:
     return VersionOut(
-        version=v.version, kind=v.kind, model=v.model, approved=v.approved, created_at=v.created_at,
+        version=v.version, kind=v.kind, source=v.source, model=v.model, approved=v.approved, created_at=v.created_at,
         protocol=Протокол.model_validate(v.data), review=v.review, warnings=v.warnings,
         checked=v.checked or [],
     )
@@ -873,17 +875,16 @@ def create_app(
         return _version_out(version)
 
     @app.delete("/meetings/{meeting_id}/protocol/{version}", response_model=MeetingOut)
-    def delete_edit(meeting_id: int, version: int, session: SessionDep) -> MeetingOut:
-        """Изтрива редакция на секретаря. Написаното от модел и одобреното не се трият."""
+    def delete_version(meeting_id: int, version: int, session: SessionDep) -> MeetingOut:
+        """Изтрива чернова или редакция; последната останала и одобреното не се трият."""
         meeting = meeting_or_404(session, meeting_id)
         found = next((v for v in meeting.versions if v.version == version), None)
         if found is None:
             raise HTTPException(404, "Няма такава версия на протокола.")
-        if any(v.approved for v in meeting.versions):
-            raise HTTPException(409, "Протоколът е одобрен и не може да се променя.")
-        if found.kind != "редакция" or len(meeting.versions) == 1:
-            raise HTTPException(409, "Изтриват се само редакции — черновата от модела остава.")
-        session.delete(found)
+        try:
+            jobs.delete_version(session, meeting, found)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
         session.commit()
         session.refresh(meeting)
         return _meeting_out(meeting)

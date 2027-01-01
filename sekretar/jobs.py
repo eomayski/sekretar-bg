@@ -257,10 +257,32 @@ def save_edit(
 
 def machine_draft(meeting: db.Meeting) -> Протокол | None:
     """Последната версия, писана от модел — с нея се познават редакциите на секретаря."""
-    for version in reversed(meeting.versions):
-        if version.kind != "редакция":
-            return Протокол.model_validate(version.data)
-    return None
+    source = machine_source(meeting)
+    return Протокол.model_validate(source.machine or source.data) if source else None
+
+
+def machine_source(meeting: db.Meeting) -> db.ProtocolVersion | None:
+    """Последната версия, която носи текста на модела и списъка от втория модел."""
+    return next((v for v in reversed(meeting.versions) if v.source), None)
+
+
+def delete_version(session: Session, meeting: db.Meeting, version: db.ProtocolVersion) -> None:
+    """Изтрива чернова или редакция; поне една версия остава.
+
+    Редакцията след изтрита чернова наследява текста на модела и списъка за преглед — иначе
+    проверките биха я сравнявали с друга чернова и биха спрели да виждат дописаното от модела.
+    """
+    if any(v.approved for v in meeting.versions):
+        raise ValueError("Протоколът е одобрен и не може да се променя.")
+    if len(meeting.versions) == 1:
+        raise ValueError("Това е единствената версия на протокола — тя остава.")
+    if any(j.status in ("чака", "работи") for j in meeting.jobs):
+        raise ValueError("Има незавършена задача за това заседание — изтрийте версията, след като приключи.")
+    following = next((v for v in meeting.versions if v.version > version.version), None)
+    if version.source and following is not None and not following.source:
+        following.machine = version.machine or version.data
+        following.review = version.review
+    session.delete(version)
 
 
 def latest(meeting: db.Meeting) -> db.ProtocolVersion | None:
@@ -473,7 +495,7 @@ def second_opinion_meeting(session: Session, meeting: db.Meeting, client: LlmCli
 
     review = second_opinion(client, current, transcript, meeting.agenda, meeting.organization.name, meeting.date,
                             glossary_terms(meeting), parts.part)
-    machine = next((v for v in reversed(meeting.versions) if v.kind != "редакция"), meeting.versions[0])
+    machine = machine_source(meeting) or meeting.versions[0]
     # Повторно мнение: вече провереното не се връща за преглед.
     key = lambda r: (r["час"], r["причина"], r["след"])  # noqa: E731
     done = {key(r) for r in machine.review if r["вид"] == ВИД and r.get("прегледано")}

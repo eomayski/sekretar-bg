@@ -145,14 +145,46 @@ def test_запазването_презаписва_само_последнат
     assert save("от стара версия", second)["version"] == 5
     texts = [client.get(f"{url}?version={n}").json()["protocol"]["точки"][0]["обсъждане"] for n in (3, 4, 5)]
     assert texts == ["две", "три", "от стара версия"]
-    # Изтриват се само редакции; номерата на останалите не се сменят.
+    # Номерата на останалите не се сменят.
     assert [v["version"] for v in client.delete(f"{url}/4").json()["versions"]] == [1, 2, 3, 5]
     assert client.delete(f"{url}/4").status_code == 404
-    assert client.delete(f"{url}/2").status_code == 409  # от модела
     last = client.get(url).json()
     client.post(f"{url}/5/approve")
     assert client.delete(f"{url}/3").status_code == 409
     assert save("късно", last) == {"status": 409}
+
+
+def test_чернова_се_изтрива_а_редакцията_помни_текста_на_модела(env) -> None:
+    client, factory = env
+    id = _upload(client)["id"]
+    url = f"/meetings/{id}/protocol"
+    assert client.delete(f"{url}/1").status_code == 404
+    while jobs.run_once(factory, HANDLERS):
+        pass
+    written = client.get(url).json()  # версия 2, от модела
+    with factory() as s:
+        s.get(db.Meeting, id).versions[1].review = [{"вид": "второ мнение", "причина": "п"}]
+        s.commit()
+    edited = {**written["protocol"], "орган": "Друг съвет"}
+    client.put(url, json=edited)
+    client.put(url, json=edited)
+    versions = client.delete(f"{url}/2").json()["versions"]
+    assert [(v["version"], v["source"]) for v in versions] == [(1, True), (3, True), (4, False)]
+    assert client.get(f"{url}?version=3").json()["review"][0]["вид"] == "второ мнение"
+    # Изтрие ли се и тя, наследството минава към следващата.
+    versions = client.delete(f"{url}/3").json()["versions"]
+    assert [(v["version"], v["source"]) for v in versions] == [(1, True), (4, True)]
+    with factory() as s:
+        assert jobs.machine_draft(s.get(db.Meeting, id)).model_dump(mode="json") == written["protocol"]
+        jobs.enqueue(s, s.get(db.Meeting, id), jobs.ВТОРО_МНЕНИЕ)
+        s.commit()
+    assert client.delete(f"{url}/1").status_code == 409  # върви задача
+    with factory() as s:
+        s.query(db.Job).delete()
+        s.commit()
+    assert len(client.delete(f"{url}/1").json()["versions"]) == 1
+    assert client.delete(f"{url}/4").status_code == 409  # последната остава
+    assert client.get(url).json()["protocol"]["орган"] == "Друг съвет"
 
 
 def test_без_транскрипт_чака_транскрипция(env) -> None:

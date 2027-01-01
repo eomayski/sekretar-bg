@@ -284,7 +284,8 @@ must be in Bulgarian.
   транскрипция → чернова → корекция → „за преглед“. Protocol versions are rows
   (чернова / корекция / редакция). The secretary's „Запази“ overwrites the latest редакция (user's wish,
   2026-12-29), „Нова редакция“ keeps it and starts another; what a model wrote and older versions
-  are never overwritten (`jobs.save_edit`). Only the latest can be approved, and nothing changes after approval. Unsloth serves one model at a time, so the worker switches them
+  are never overwritten (`jobs.save_edit`). Any version can be deleted while another one remains (2027-01-02, `jobs.delete_version`): the edit after a deleted
+  draft inherits its text (`ProtocolVersion.machine`, only for the checks) and its review list. Only the latest can be approved, and nothing changes after approval. Unsloth serves one model at a time, so the worker switches them
   (`sekretar/llm/server.py`, `/v1/load` and `/v1/unload`): GPU freed before ASR, Qwen
   loaded before a draft, Gemma before proofreading. Slow Unsloth calls answer 200 even on
   failure, so the state is re-read from `/v1/models` after each switch. A busy model
